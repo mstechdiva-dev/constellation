@@ -62,8 +62,9 @@ const REPOS_Q = `query($after:String){viewer{login repositories(first:20,after:$
   pageInfo{hasNextPage endCursor}
   nodes{id name isPrivate isFork isArchived pushedAt owner{login}
     defaultBranchRef{name}
-    pullRequests(first:100,orderBy:{field:CREATED_AT,direction:DESC}){nodes{createdAt}}
-    issues(first:100,orderBy:{field:CREATED_AT,direction:DESC}){nodes{createdAt}}
+    primaryLanguage{name}
+    pullRequests(first:100,orderBy:{field:CREATED_AT,direction:DESC}){nodes{createdAt title author{login}}}
+    issues(first:100,orderBy:{field:CREATED_AT,direction:DESC}){nodes{createdAt title author{login}}}
   }}}}`;
 
 const BRANCHES_Q = `query($owner:String!,$name:String!,$after:String){repository(owner:$owner,name:$name){
@@ -130,6 +131,9 @@ async function kindsOf(token, owner, name, sha) {
   return [...kinds];
 }
 
+// titles are only ever used to pick a public line or, for private repos, a generic one (see model.mjs)
+const slim = (p) => ({ createdAt: p.createdAt, title: p.title || '', authorLogin: p.author?.login || '' });
+
 export async function fetchRaw(token, now = new Date(), windowDays = 30, log = () => {}) {
   const since = new Date(now.getTime() - windowDays * 86400000);
   // 1. every owned repo, with PR and issue dates
@@ -156,8 +160,9 @@ export async function fetchRaw(token, now = new Date(), windowDays = 30, log = (
       isFork: n.isFork,
       isArchived: n.isArchived,
       branches: [],
-      prs: n.pullRequests.nodes,
-      issues: n.issues.nodes,
+      language: n.primaryLanguage?.name || '',
+      prs: n.pullRequests.nodes.map(slim),
+      issues: n.issues.nodes.map(slim),
     };
     if (!n.isArchived && n.pushedAt && new Date(n.pushedAt) >= since) {
       const def = n.defaultBranchRef?.name;

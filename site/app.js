@@ -1,5 +1,7 @@
 // Constellation: draws the planets, moons and pulses from data.json.
-// The data has no dates or times, so pulses fire in the (already shuffled) order given.
+// The data has no dates or times, so pulses fire in the (already shuffled) order given. That makes the
+// animation a replay of the last 30 days: the counters start at zero and climb as pulses fire, and they
+// land on the real totals when the replay finishes.
 (() => {
   'use strict';
   const PALETTE = ['#38d9f5', '#ffb347', '#a78bfa', '#f472b6', '#5eead4'];
@@ -15,6 +17,9 @@
 
   let W = 0, H = 0, DPR = 1, mobile = false, area = { x0: 0, x1: 0, y0: 0, y1: 0 };
   let nodes = [], edges = [], pulses = [], bursts = [], events = [], cursor = 0, stars = null;
+  // replay bookkeeping: how many events of each type exist, how many have landed, and when the replay is holding at the end
+  let evTotal = { c: 0, p: 0, i: 0 }, landed = { c: 0, p: 0, i: 0 }, totals = { c: 0, p: 0, i: 0 }, holdUntil = 0, modified = 0;
+  const HOLD_MS = 4500;
 
   function hash(str) { let h = 2166136261; for (const ch of String(str)) { h ^= ch.charCodeAt(0); h = Math.imul(h, 16777619); } return h >>> 0; }
   function rng(seed) { let s = seed >>> 0; return () => (s = (Math.imul(s, 1664525) + 1013904223) >>> 0) / 4294967296; }
@@ -26,7 +31,10 @@
     const urls = ['data.json'];
     if (['localhost', '127.0.0.1'].includes(location.hostname)) urls.push('data.sample.json');
     for (const u of urls) {
-      try { const r = await fetch(u, { cache: 'no-store' }); if (r.ok) return await r.json(); } catch (e) { /* try next */ }
+      try {
+        const r = await fetch(u, { cache: 'no-store' });
+        if (r.ok) { modified = Date.parse(r.headers.get('last-modified') || '') || 0; return await r.json(); }
+      } catch (e) { /* try next */ }
     }
     return null;
   }
@@ -62,7 +70,7 @@
     return { named, wanted, size, sub };
   }
 
-  const subText = (n) => `${n.d.t.toLocaleString()} commit${n.d.t === 1 ? '' : 's'}`;
+  const subText = (n, c = n.d.t) => `${c.toLocaleString()} commit${c === 1 ? '' : 's'}`;
 
   // the box a planet takes up: the planet, its ring and moons, and (optionally) its label
   function measure(n) {
@@ -98,7 +106,7 @@
       const radius = (r.l === 0 ? 5 : 7 + r.l * 4.2) * unit * (i === 0 && r.l > 0 ? 1.25 : 1);
       const rnd = rng(hash(r.n));
       const n = {
-        i, d: r, col, R: radius, active: r.l > 0, ring: r.l >= 3 && i < 3, rnd, flash: 0, showLabel: false,
+        i, d: r, col, R: radius, active: r.l > 0, sent: 0, evC: 0, ring: r.l >= 3 && i < 3, rnd, flash: 0, showLabel: false,
         phase: rnd() * 6.28, dx: 0.7 + rnd() * 1.1, tilt: -0.4 + rnd() * 0.3, spin: (r.l > 0 ? 9 + rnd() * 12 : 3 + rnd() * 3) * (rnd() < 0.2 ? -1 : 1),
         moons: r.m.map((m, k) => ({ r: 1.8 + m * 1.1, orbit: radius + (10 + k * 7) * unit, a: rnd() * 6.28, v: (0.5 + rnd() * 0.7) * (rnd() < 0.5 ? -1 : 1) / (1 + k * 0.3) })),
         x: cx, y: cy, bx: cx, by: cy,
@@ -270,16 +278,50 @@
       ctx.fillText(n.d.n, n.x, ly);
       if (sp.sub) {
         ctx.font = `400 ${sp.size - 1.5}px system-ui, sans-serif`; ctx.fillStyle = 'rgba(200,212,230,.7)';
-        ctx.fillText(subText(n), n.x, ly + sp.size);
+        ctx.fillText(subText(n, planetCount(n)), n.x, ly + sp.size);
       }
     }
   }
 
   // ---------- pulses ----------
+  // what a planet's count says right now: its real 30-day commit count, scaled by how much of the replay has played
+  const planetCount = (n) => (reduce || !n.evC ? n.d.t : Math.round(n.d.t * n.sent / n.evC));
+  const shownTotal = (k) => (reduce || !evTotal[k] ? totals[k] : Math.round(totals[k] * landed[k] / evTotal[k]));
+
+  const totalEls = { c: () => $('t-c'), p: () => $('t-p'), i: () => $('t-i') };
+  function renderTotals() {
+    for (const k of ['c', 'p', 'i']) {
+      const el = totalEls[k](), v = shownTotal(k).toLocaleString();
+      if (el.textContent === v) continue;
+      el.textContent = v;
+      el.classList.add('bump'); clearTimeout(el._t); el._t = setTimeout(() => el.classList.remove('bump'), 160);
+    }
+  }
+
+  function renderReplay() {
+    const el = $('replay'); if (!el) return;
+    if (reduce || !events.length) { el.textContent = ''; return; }
+    el.textContent = cursor >= events.length ? '· replay complete' : `· replaying ${Math.floor(100 * cursor / events.length)}%`;
+  }
+
+  function resetReplay() {
+    cursor = 0; holdUntil = 0; landed = { c: 0, p: 0, i: 0 };
+    nodes.forEach((n) => { n.sent = 0; });
+    renderTotals(); renderReplay();
+  }
+
   function spawn() {
     if (!events.length || pulses.length > 60) return;
-    const [ri, type, sz] = events[cursor % events.length]; cursor++;
+    if (cursor >= events.length) { // the whole month has played: hold on the real totals, then start over
+      const now = performance.now();
+      if (!holdUntil) { holdUntil = now + HOLD_MS; renderReplay(); }
+      if (now < holdUntil) return;
+      resetReplay();
+    }
+    const [ri, type, sz] = events[cursor]; cursor++;
     const a = nodes[ri]; if (!a) return;
+    if (type === 'c') a.sent++;
+    renderReplay();
     let b = nodes[0];
     if (a === b) { const others = nodes.filter((n) => n.active && n !== a); b = others.length ? others[Math.floor(Math.random() * others.length)] : a; }
     pulses.push({ a, b, type, sz, t0: performance.now(), dur: 1300 + Math.random() * 1000 });
@@ -292,6 +334,7 @@
       const k = (now - p.t0) / p.dur;
       if (k >= 1) { // impact: the planet flashes and a ring spreads out from it
         p.b.flash = 1;
+        landed[p.type]++; renderTotals();
         bursts.push({ x: p.b.x, y: p.b.y, t0: now, col: p.b.col, max: p.b.R * 2.8 });
         bursts.push({ x: p.b.x, y: p.b.y, t0: now + 140, col: '#ffffff', max: p.b.R * 1.9 });
         return false;
@@ -345,11 +388,12 @@
   }
 
   // ---------- header and feed ----------
-  function countUp(el, to) {
-    if (reduce || to === 0) { el.textContent = to.toLocaleString(); return; }
-    const t0 = performance.now();
-    const step = (now) => { const k = Math.min(1, (now - t0) / 1400); el.textContent = Math.round(to * (1 - Math.pow(1 - k, 3))).toLocaleString(); if (k < 1) requestAnimationFrame(step); };
-    requestAnimationFrame(step);
+  // "updated 3h ago", from when the server says data.json last changed
+  function renderFresh() {
+    const el = $('fresh'); if (!modified) { el.hidden = true; return; }
+    const m = Math.max(0, Math.floor((Date.now() - modified) / 60000));
+    el.textContent = m < 60 ? 'Data updated less than an hour ago' : m < 1440 ? `Data updated ${Math.floor(m / 60)}h ago` : `Data updated ${Math.floor(m / 1440)}d ago`;
+    el.hidden = false;
   }
 
   function buildFeed(data) {
@@ -385,9 +429,11 @@
 
   load().then((data) => {
     if (!data || !data.repos || !data.repos.length) { $('empty').hidden = false; $('feed').hidden = true; return; }
-    current = data; events = data.events;
+    current = data; events = data.events; totals = data.totals;
     size(); layout(data); buildFeed(data);
-    countUp($('t-c'), data.totals.c); countUp($('t-p'), data.totals.p); countUp($('t-i'), data.totals.i);
+    for (const e of events) { const n = nodes[e[0]]; if (!n) continue; evTotal[e[1]]++; if (e[1] === 'c') n.evC++; }
+    renderTotals(); renderReplay();
+    renderFresh(); setInterval(renderFresh, 60000);
     if (reduce) {
       // one still frame, no motion
       const now = performance.now();
