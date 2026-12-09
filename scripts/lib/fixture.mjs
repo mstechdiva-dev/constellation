@@ -60,7 +60,16 @@ export function makeFakeRaw(now = new Date(), seed = 7) {
     }
     const branches = [{ name: 'main', isDefault: true, commits: mainCommits }];
     for (const [bn, commits] of Object.entries(sideCommits)) branches.push({ name: bn, isDefault: false, commits });
-    const stamp = () => ({ createdAt: new Date(now.getTime() - rnd() * 29 * day).toISOString() });
+    // invented titles. Private ones carry secret words and a few public ones come from other people,
+    // to prove neither reaches the output.
+    const stamp = () => {
+      const other = !isPrivate && rnd() < 0.25;
+      return {
+        createdAt: new Date(now.getTime() - rnd() * 29 * day).toISOString(),
+        title: isPrivate ? pick(HEADLINES) : other ? 'Spam: buy cheap followers' : pick(['Add dark mode toggle', 'Fix typo in readme']),
+        authorLogin: other ? 'someone-else' : 'fake-owner',
+      };
+    };
     return {
       id: `R_fake_${idx}`,
       name,

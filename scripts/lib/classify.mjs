@@ -34,7 +34,13 @@ export const PHRASES = {
   fallback: ['make an update', 'make a change', 'push an update'],
 };
 
-export const ALLOWED_PHRASES = new Set(Object.values(PHRASES).flat());
+// generic lines for pull requests and issues in private repos; the title is never read
+export const ACTIVITY_PHRASES = {
+  pr: ['opened a pull request', 'put up a pull request', 'sent a change for review'],
+  issue: ['opened an issue', 'logged an issue', 'filed something to track'],
+};
+
+export const ALLOWED_PHRASES = new Set([...Object.values(PHRASES).flat(), ...Object.values(ACTIVITY_PHRASES).flat()]);
 
 const PREFIX = {
   feat: 'feature', feature: 'feature', fix: 'fix', hotfix: 'fix', docs: 'docs', doc: 'docs',

@@ -142,3 +142,29 @@ test('leak check: a private repo name inside a public line is caught', () => {
   data.feed.push([pub, 'work on fake-private-3 today']);
   assert.ok(validateOutput(data, ctx).length);
 });
+
+test('feed: public PRs and issues show real titles, only ones I opened', () => {
+  const { data, ctx } = build();
+  const pub = new Set(data.repos.map((r, i) => (r.k === 'public' ? i : -1)));
+  const lines = data.feed.filter(([ri, m]) => pub.has(ri) && /^(PR|Issue): /.test(m));
+  assert.ok(lines.length > 0);
+  assert.ok(!JSON.stringify(data.feed).includes('Spam'), 'a stranger\'s title got in');
+  assert.deepEqual(validateOutput(data, ctx), []);
+});
+
+test('feed: private PRs and issues are generic and carry no title text', () => {
+  const { data } = build();
+  const priv = new Set(data.repos.map((r, i) => (r.k !== 'public' ? i : -1)));
+  const text = JSON.stringify(data.feed).toLowerCase();
+  for (const w of SECRET_WORDS) assert.ok(!text.includes(w.toLowerCase()), w);
+  const generic = data.feed.filter(([ri, m]) => priv.has(ri) && /pull request|issue|for review|track/.test(m));
+  assert.ok(generic.length > 0);
+  for (const [, m] of generic) assert.ok(ALLOWED_PHRASES.has(m), m);
+});
+
+test('leak check: a private repo cannot show a PR title', () => {
+  const { data, ctx } = build();
+  const star = data.repos.findIndex((r) => r.k === 'star');
+  data.feed.push([star, 'PR: fix the ClientAcme importer']);
+  assert.ok(validateOutput(data, ctx).length);
+});

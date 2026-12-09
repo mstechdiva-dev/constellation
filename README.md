@@ -1,6 +1,6 @@
 # Constellation
 
-A live, animated map of everything I build on GitHub. Each repo is a planet. Commits, pull requests and issues travel between them as small pulses, and a feed on the right scrolls what is happening.
+A live, animated map of everything I build on GitHub. Each repo is a planet. Commits, pull requests and issues travel between them as small pulses, and a feed on the right scrolls recent commits, pull requests and issues.
 
 ![Constellation, shown with invented sample data](docs/screenshot.png)
 
@@ -12,9 +12,9 @@ The screenshot uses invented sample data.
 - **Moons** are branches. Bigger moons have more commits.
 - **Pulses** are activity: a dot is a commit, a ring is a pull request, a diamond is an issue.
 - **Colors**: the brightest colors mark repos that belong to an announced project. Every other planet gets its own muted color, picked from its name.
-- **Totals** at the top cover the last 30 days and update once a day.
+- **Totals** at the top cover the last 30 days and stop at the end of yesterday. The page replays the month: the counters start at zero and climb as pulses fire, then settle on the real numbers.
 
-Public repos show their real names and commit messages. Private repos get star names and generic one-line summaries, so the shape of the work shows without the details.
+Public repos show their real names, commit messages, and the titles of pull requests and issues I opened. Titles from other people are left out. Private repos get star names and generic one-line summaries, so the shape of the work shows without the details.
 
 ## How it works
 

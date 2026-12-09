@@ -3,12 +3,15 @@
 // and then stripped, and no dates or times are ever written to it.
 import { randomInt } from 'node:crypto';
 import { assignStarNames } from './stars.mjs';
-import { classify } from './classify.mjs';
+import { classify, ACTIVITY_PHRASES } from './classify.mjs';
 
 export const WINDOW_DAYS = 30;
 const MAX_EVENTS = 900;
 const MAX_FEED = 150;
 const FEED_PER_REPO = 25;
+const FEED_THREADS_PER_REPO = 8; // pull requests and issues, each
+
+function hash(str) { let h = 2166136261; for (const ch of String(str)) { h ^= ch.charCodeAt(0); h = Math.imul(h, 16777619); } return h >>> 0; }
 
 export function shuffle(arr) {
   const a = [...arr];
@@ -147,6 +150,24 @@ export function buildModel(raw, config, now = new Date()) {
     for (const c of recent) {
       const m = it.kind === 'public' ? sanitizePublicMessage(c.headline, privateNames) : classify(c.headline, c.kinds, c.oid);
       if (m) feed.push([ri, m]);
+    }
+  }
+  // pull requests and issues. Public repos: the real title, but only ones I opened myself, since
+  // anyone can open an issue on a public repo and I do not want strangers' text on the page.
+  // Private repos: a generic line, and the title is never looked at.
+  const newestFirst = (list) => [...list].sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt)).slice(0, FEED_THREADS_PER_REPO);
+  for (const it of items) {
+    const ri = index.get(it);
+    for (const [list, label, type] of [[it.e.prs, 'PR', 'pr'], [it.e.issues, 'Issue', 'issue']]) {
+      if (it.kind === 'public') {
+        for (const p of newestFirst(list.filter((x) => String(x.authorLogin || '').toLowerCase() === viewer))) {
+          const m = sanitizePublicMessage(p.title, privateNames);
+          if (m) feed.push([ri, `${label}: ${m}`]);
+        }
+      } else {
+        const phrases = ACTIVITY_PHRASES[type];
+        newestFirst(list).forEach((p, k) => feed.push([ri, phrases[(hash(`${it.label}${type}${k}`) >>> 0) % phrases.length]]));
+      }
     }
   }
   feed = shuffle(feed).slice(0, MAX_FEED);
