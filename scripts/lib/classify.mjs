@@ -34,13 +34,53 @@ export const PHRASES = {
   fallback: ['make an update', 'make a change', 'push an update'],
 };
 
-// generic lines for pull requests and issues in private repos; the title is never read
-export const ACTIVITY_PHRASES = {
-  pr: ['opened a pull request', 'put up a pull request', 'sent a change for review'],
-  issue: ['opened an issue', 'logged an issue', 'filed something to track'],
+// When the work is clearly in one language, the line can say so ("resolve an issue in Python").
+// Only these fixed names can ever appear, so nothing from a file path or message is copied.
+const LANG_BY_KIND = {
+  py: 'Python', ts: 'TypeScript', tsx: 'TypeScript', js: 'JavaScript', jsx: 'JavaScript', mjs: 'JavaScript', cjs: 'JavaScript',
+  sql: 'SQL', go: 'Go', rs: 'Rust', java: 'Java', kt: 'Kotlin', swift: 'Swift', rb: 'Ruby', php: 'PHP',
+  c: 'C', h: 'C', cpp: 'C++', cc: 'C++', hpp: 'C++', cs: 'C#', sh: 'shell', bash: 'shell',
 };
+// GitHub's "primary language" of a repo, for pull requests and issues (no file list is available for those)
+const LANG_BY_REPO = {
+  python: 'Python', typescript: 'TypeScript', javascript: 'JavaScript', sql: 'SQL', plpgsql: 'SQL', tsql: 'SQL', plsql: 'SQL',
+  go: 'Go', rust: 'Rust', java: 'Java', kotlin: 'Kotlin', swift: 'Swift', ruby: 'Ruby', php: 'PHP',
+  c: 'C', 'c++': 'C++', 'c#': 'C#', shell: 'shell',
+};
+const LANGS = [...new Set(Object.values(LANG_BY_KIND))];
 
-export const ALLOWED_PHRASES = new Set([...Object.values(PHRASES).flat(), ...Object.values(ACTIVITY_PHRASES).flat()]);
+export function languageOfKinds(kinds) {
+  const found = new Set((kinds || []).map((k) => LANG_BY_KIND[k]).filter(Boolean));
+  return found.size === 1 ? [...found][0] : null;
+}
+export const languageOfRepo = (name) => LANG_BY_REPO[String(name || '').toLowerCase()] || null;
+
+// which kind of change each category is, and how that reads for a language
+const GROUP = {
+  fix: 'fix', add: 'add', feature: 'feature', update: 'update', refactor: 'refactor', cleanup: 'cleanup',
+  remove: 'remove', harden: 'harden', replace: 'replace', wire: 'wire', tune: 'tune', expand: 'expand', fallback: 'change', db: 'update',
+};
+const LANG_PHRASES = {
+  fix: (L) => [`fix a bug in ${L} code`, `resolve an issue in ${L}`, `correct an error in ${L}`],
+  add: (L) => [`add some ${L}`, `write new ${L} code`, `add a new piece in ${L}`],
+  feature: (L) => [`add a feature in ${L}`, `build out something in ${L}`, `ship new ${L} work`],
+  update: (L) => [`update ${L}`, `update some ${L} code`, `refresh ${L} code`],
+  refactor: (L) => [`refactor ${L} code`, `rework some ${L}`, `simplify ${L} code`],
+  cleanup: (L) => [`tidy up ${L} code`, `clean up some ${L}`, `trim ${L} code`],
+  remove: (L) => [`remove unused ${L}`, `drop dead ${L} code`, `delete old ${L}`],
+  harden: (L) => [`tighten up ${L} code`, `harden some ${L}`, `lock down ${L} code`],
+  replace: (L) => [`swap out an approach in ${L}`, `switch approaches in ${L}`, `replace some ${L}`],
+  wire: (L) => [`wire up some ${L}`, `connect pieces in ${L}`, `hook up ${L} code`],
+  tune: (L) => [`tune some ${L}`, `adjust ${L} settings`, `tweak ${L} code`],
+  expand: (L) => [`extend ${L} code`, `broaden what ${L} covers`, `expand some ${L}`],
+  change: (L) => [`change some ${L}`, `work on ${L} code`, `make a ${L} update`],
+};
+const LANG_LINES = Object.values(LANG_PHRASES).flatMap((f) => LANGS.flatMap((L) => f(L)));
+const BASE_LINES = [...Object.values(PHRASES).flat(), ...LANG_LINES];
+
+// pull requests and issues go in the feed as "PR: ..." and "Issue: ..." followed by one of the lines above
+export const THREAD_PREFIX = /^(PR|Issue): /;
+export const ALLOWED_PHRASES = new Set(BASE_LINES);
 
 const PREFIX = {
   feat: 'feature', feature: 'feature', fix: 'fix', hotfix: 'fix', docs: 'docs', doc: 'docs',
@@ -108,6 +148,12 @@ export function categorize(headline, kinds) {
   return VERB[first] || 'fallback';
 }
 
-export function classify(headline, kinds, seed = '') {
-  return pick(PHRASES[categorize(headline, kinds)], seed || headline);
+// lang: the language to use when the file kinds do not say (pull requests and issues)
+export function classify(headline, kinds, seed = '', lang = null) {
+  const cat = categorize(headline, kinds);
+  const L = languageOfKinds(kinds) || lang;
+  // an SQL-only change is a "db" change by file kind; for the sentence the opening verb still decides
+  const group = GROUP[cat === 'db' ? categorize(headline, []) : cat] || (cat === 'db' ? 'update' : null);
+  if (L && group) return pick(LANG_PHRASES[group](L), seed || headline);
+  return pick(PHRASES[cat], seed || headline);
 }

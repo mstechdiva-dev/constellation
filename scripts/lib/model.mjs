@@ -3,15 +3,13 @@
 // and then stripped, and no dates or times are ever written to it.
 import { randomInt } from 'node:crypto';
 import { assignStarNames } from './stars.mjs';
-import { classify, ACTIVITY_PHRASES } from './classify.mjs';
+import { classify, languageOfRepo } from './classify.mjs';
 
 export const WINDOW_DAYS = 30;
 const MAX_EVENTS = 900;
 const MAX_FEED = 150;
 const FEED_PER_REPO = 25;
 const FEED_THREADS_PER_REPO = 8; // pull requests and issues, each
-
-function hash(str) { let h = 2166136261; for (const ch of String(str)) { h ^= ch.charCodeAt(0); h = Math.imul(h, 16777619); } return h >>> 0; }
 
 export function shuffle(arr) {
   const a = [...arr];
@@ -154,7 +152,8 @@ export function buildModel(raw, config, now = new Date()) {
   }
   // pull requests and issues. Public repos: the real title, but only ones I opened myself, since
   // anyone can open an issue on a public repo and I do not want strangers' text on the page.
-  // Private repos: a generic line, and the title is never looked at.
+  // Private repos: a generic line picked from the opening verb of the title and the repo's main
+  // language, the same way private commits work. No title text is copied.
   const newestFirst = (list) => [...list].sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt)).slice(0, FEED_THREADS_PER_REPO);
   for (const it of items) {
     const ri = index.get(it);
@@ -165,8 +164,8 @@ export function buildModel(raw, config, now = new Date()) {
           if (m) feed.push([ri, `${label}: ${m}`]);
         }
       } else {
-        const phrases = ACTIVITY_PHRASES[type];
-        newestFirst(list).forEach((p, k) => feed.push([ri, phrases[(hash(`${it.label}${type}${k}`) >>> 0) % phrases.length]]));
+        const lang = languageOfRepo(it.e.r.language);
+        newestFirst(list).forEach((p, k) => feed.push([ri, `${label}: ${classify(p.title, [], `${it.label}${type}${k}`, lang)}`]));
       }
     }
   }

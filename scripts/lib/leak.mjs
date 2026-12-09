@@ -2,7 +2,7 @@
 // scans it for anything that must never be public. Returns a list of problems that never
 // quote the offending value (so logs stay clean). An empty list means PASS.
 import { STAR_NAMES } from './stars.mjs';
-import { ALLOWED_PHRASES } from './classify.mjs';
+import { ALLOWED_PHRASES, THREAD_PREFIX } from './classify.mjs';
 
 const TOP = ['v', 'repos', 'events', 'feed', 'totals'];
 const REPO = ['n', 'k', 'g', 'c', 'l', 'm', 't'];
@@ -52,7 +52,7 @@ export function validateOutput(data, ctx) {
       bad(`feed[${i}]: bad record`);
       return;
     }
-    if (kinds[f[0]] !== 'public' && !ALLOWED_PHRASES.has(f[1])) bad(`feed[${i}]: private repo line is not an approved phrase`);
+    if (kinds[f[0]] !== 'public' && !ALLOWED_PHRASES.has(f[1].replace(THREAD_PREFIX, ''))) bad(`feed[${i}]: private repo line is not an approved phrase`);
   });
   sameKeys(data.totals, ['c', 'p', 'i'], 'totals');
   for (const k of ['c', 'p', 'i']) if (!isInt(data.totals?.[k]) || data.totals[k] < 0) bad(`totals.${k}: bad number`);

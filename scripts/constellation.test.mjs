@@ -157,9 +157,20 @@ test('feed: private PRs and issues are generic and carry no title text', () => {
   const priv = new Set(data.repos.map((r, i) => (r.k !== 'public' ? i : -1)));
   const text = JSON.stringify(data.feed).toLowerCase();
   for (const w of SECRET_WORDS) assert.ok(!text.includes(w.toLowerCase()), w);
-  const generic = data.feed.filter(([ri, m]) => priv.has(ri) && /pull request|issue|for review|track/.test(m));
-  assert.ok(generic.length > 0);
-  for (const [, m] of generic) assert.ok(ALLOWED_PHRASES.has(m), m);
+  const threads = data.feed.filter(([ri, m]) => priv.has(ri) && /^(PR|Issue): /.test(m));
+  assert.ok(threads.length > 0);
+  for (const [, m] of threads) assert.ok(ALLOWED_PHRASES.has(m.replace(/^(PR|Issue): /, '')), m);
+});
+
+test('classify: says the language when the files agree on one', () => {
+  assert.match(classify('fix: crash', ['py', 'md'], 'a'), /^(fix a bug in Python code|resolve an issue in Python|correct an error in Python)$/);
+  assert.match(classify('Update schema', ['sql'], 'a'), /SQL/);
+  assert.match(classify('Fix a bug', ['ts', 'tsx'], 'a'), /TypeScript/);
+  assert.ok(!/JavaScript|TypeScript/.test(classify('Fix a bug', ['ts', 'js'], 'a')), 'two languages: stay generic');
+  assert.ok(!/Python/.test(classify('docs: words', ['py'], 'a')), 'a docs prefix is not a language change');
+  assert.match(classify('Fix crash', [], 'a', 'Python'), /Python/);
+  assert.ok(!/Python/.test(classify('Fix crash', [], 'a', null)));
+  for (const h of ['fix: x', 'Add y', 'zzz']) for (const k of [['py'], ['sql'], ['go', 'md'], []]) assert.ok(ALLOWED_PHRASES.has(classify(h, k, h)));
 });
 
 test('leak check: a private repo cannot show a PR title', () => {

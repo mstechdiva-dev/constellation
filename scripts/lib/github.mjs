@@ -62,6 +62,7 @@ const REPOS_Q = `query($after:String){viewer{login repositories(first:20,after:$
   pageInfo{hasNextPage endCursor}
   nodes{id name isPrivate isFork isArchived pushedAt owner{login}
     defaultBranchRef{name}
+    primaryLanguage{name}
     pullRequests(first:100,orderBy:{field:CREATED_AT,direction:DESC}){nodes{createdAt title author{login}}}
     issues(first:100,orderBy:{field:CREATED_AT,direction:DESC}){nodes{createdAt title author{login}}}
   }}}}`;
@@ -130,7 +131,8 @@ async function kindsOf(token, owner, name, sha) {
   return [...kinds];
 }
 
-const slim = (isPrivate) => (p) => ({ createdAt: p.createdAt, title: isPrivate ? '' : p.title || '', authorLogin: p.author?.login || '' });
+// titles are only ever used to pick a public line or, for private repos, a generic one (see model.mjs)
+const slim = (p) => ({ createdAt: p.createdAt, title: p.title || '', authorLogin: p.author?.login || '' });
 
 export async function fetchRaw(token, now = new Date(), windowDays = 30, log = () => {}) {
   const since = new Date(now.getTime() - windowDays * 86400000);
@@ -158,9 +160,9 @@ export async function fetchRaw(token, now = new Date(), windowDays = 30, log = (
       isFork: n.isFork,
       isArchived: n.isArchived,
       branches: [],
-      // titles are kept only for public repos. For private repos they are dropped right here.
-      prs: n.pullRequests.nodes.map(slim(n.isPrivate)),
-      issues: n.issues.nodes.map(slim(n.isPrivate)).
+      language: n.primaryLanguage?.name || '',
+      prs: n.pullRequests.nodes.map(slim),
+      issues: n.issues.nodes.map(slim),
     };
     if (!n.isArchived && n.pushedAt && new Date(n.pushedAt) >= since) {
       const def = n.defaultBranchRef?.name;

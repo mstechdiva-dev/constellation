@@ -14,7 +14,7 @@ The screenshot uses invented sample data.
 - **Colors**: the brightest colors mark repos that belong to an announced project. Every other planet gets its own muted color, picked from its name.
 - **Totals** at the top cover the last 30 days and stop at the end of yesterday. The page replays the month: the counters start at zero and climb as pulses fire, then settle on the real numbers.
 
-Public repos show their real names, commit messages, and the titles of pull requests and issues I opened. Titles from other people are left out. Private repos get star names and generic one-line summaries, so the shape of the work shows without the details.
+Public repos show their real names, commit messages, and the titles of pull requests and issues I opened. Titles from other people are left out. Private repos get star names and generic one-line summaries, such as "resolve an issue in Python" or "update some SQL code". These are chosen from a fixed list using only the opening verb of a message and the kind of files changed, so the shape of the work shows without the details.
 
 ## How it works
 

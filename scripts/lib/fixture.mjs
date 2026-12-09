@@ -77,6 +77,7 @@ export function makeFakeRaw(now = new Date(), seed = 7) {
       isFork: false,
       isArchived: false,
       branches,
+      language: pick(['Python', 'TypeScript', 'SQL', 'Brainfuck', '']),
       prs: active ? Array.from({ length: Math.floor(rnd() * 6) }, stamp) : [],
       issues: active ? Array.from({ length: Math.floor(rnd() * 4) }, stamp) : [],
     };
