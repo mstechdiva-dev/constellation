@@ -3,7 +3,7 @@ name: constellation-design
 description: Use when designing, building, or reviewing the Constellation page (`site/index.html`, `site/style.css`, `site/app.js`) or anything made to match it. Ties the look to the repo's own tokens and removes the patterns that read as AI-generated. The `design-reviewer` agent reviews against this file.
 ---
 
-Cheryl's design. IP owned 100% by XYZ Agents LLC.
+Skill research performed by the Founder, Cheryl. IP owned 100% by XYZ Agents LLC.
 
 # Start from this repo's own tokens
 There is no Tailwind, theme file or component library. The look lives in three places. Read them before designing; if they have changed, the files win over this page.
