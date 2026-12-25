@@ -1,0 +1,36 @@
+# Optional: runs the repo security check monthly or on demand.
+# Copy to .github/workflows/repo-security-check.yml and put repo-security-check.mjs in a security/ folder.
+name: Repo security check
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '30 14 4 * *'
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Run check
+        run: |
+          set +e
+          # fix: report path is outside the checkout, so an old report.md in the repo can't pass for this run's
+          report="$RUNNER_TEMP/security-report.md"
+          node security/repo-security-check.mjs . --out "$report"
+          code=$?
+          echo "exit=$code"
+          # fix: a crash or missing script also exits 1, so no report means the check did not run
+          if [ ! -s "$report" ] || [ "$code" -gt 1 ]; then
+            echo "::error::Security check did not run (exit $code)"
+            exit 1
+          fi
+          cat "$report" >> "$GITHUB_STEP_SUMMARY"
+          # Report-only on purpose: findings go to the run summary and never fail the run.
+          # To fail the run on HIGH findings, replace the next line with: exit "$code"
+          exit 0
