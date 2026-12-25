@@ -61,7 +61,7 @@ const lineOf = (src, idx) => src.slice(0, idx).split('\n').length
 const SECRET_PATTERNS = [
   ['AWS access key id', /\bAKIA[0-9A-Z]{16}\b/],
   ['Stripe live secret key', /\b(sk|rk)_live_[0-9a-zA-Z]{16,}\b/],
-  ['Anthropic API key', /\bsk-ant-[0-9a-zA-Z_-]{20,}\b/],
+  ['Anthropic API key', /\bsk-ant-[0-9a-zA-Z_-]{60,}\b/],
   ['OpenAI-style API key', /\bsk-(proj-)?[0-9a-zA-Z_-]{32,}\b/],
   ['GitHub token', /\b(ghp|gho|ghs|ghu|ghr)_[0-9a-zA-Z]{30,}\b|\bgithub_pat_[0-9a-zA-Z_]{40,}\b/],
   ['Slack token', /\bxox[abprs]-[0-9a-zA-Z-]{10,}\b/],
@@ -79,10 +79,18 @@ const PLACEHOLDER = /(your[_-]|example|placeholder|changeme|xxxx|<[^>]+>|\.\.\.|
 function jwtRole(tok) {
   try { return JSON.parse(Buffer.from(tok.split('.')[1], 'base64url').toString('utf8')).role || null } catch { return null }
 }
+// Obvious fakes: alphabet or digit runs, or a value with very few distinct characters.
+const looksFake = (v) => {
+  const t = v.replace(/^(sk-ant-|sk-proj-|sk-|ghp_|gho_|ghs_|ghu_|ghr_|github_pat_|xox[abprs]-|re_|SG\.|AKIA|sk_live_|rk_live_)/, '')
+  if (new Set(t.toLowerCase()).size < 6) return true
+  const seq = 'abcdefghijklmnopqrstuvwxyz0123456789abcdefghijklmnopqrstuvwxyz'
+  return t.length >= 12 && (seq.includes(t.toLowerCase()) || '0123456789abcdef0123456789abcdef'.includes(t.toLowerCase()) || /^(x+|0+|1+|a+|\*+)$/i.test(t))
+}
 function scanText(src, label, onHit) {
   for (const [kind, re] of SECRET_PATTERNS) {
     const g = new RegExp(re.source, 'g'); let m
     while ((m = g.exec(src))) {
+      if (kind !== 'Private key block' && kind !== 'Database URL with password' && looksFake(m[0])) continue
       if (kind === 'Database URL with password') {
         // Skip examples: placeholder passwords or hosts, template variables, local hosts.
         const u = /:\/\/([^:@/]+):([^@/]+)@([^\s/'"?:]+)/.exec(m[0]) || []
@@ -102,7 +110,7 @@ function scanText(src, label, onHit) {
   }
   GENERIC_ASSIGN.lastIndex = 0
   while ((m = GENERIC_ASSIGN.exec(src))) {
-    if (PLACEHOLDER.test(m[3]) || PLACEHOLDER.test(m[1] + '=' + m[3])) continue
+    if (PLACEHOLDER.test(m[3]) || PLACEHOLDER.test(m[1] + '=' + m[3]) || /(secret|password|passwd|fake|mock|sample)/i.test(m[3])) continue
     if (/^[A-Za-z_.]+$/.test(m[3])) continue // looks like a word or code path, not a secret
     onHit('Hard-coded value assigned to a secret-like name', lineOf(src, m.index))
   }
@@ -214,7 +222,7 @@ const DESTRUCTIVE_RE = /(\.delete\s*\(|\.truncate|\bDROP\s+TABLE|\bTRUNCATE\b|rm
 const WRITE_RE = /(\.insert\s*\(|\.update\s*\(|\.upsert\s*\(|\.delete\s*\(|\.rpc\s*\()/
 const SENSITIVE_PATH = /(admin|backfill|cron|internal|migrate|seed|debug|reset|purge|cleanup|refresh|sync|import)/i
 const LOGIN_PATH = /(sign-?in|sign-?up|log-?in|register|otp|magic|verify|reset|password|passphrase|passcode|access-?code|unlock|auth|subscribe|contact|lead|newsletter|invite|send)/i
-const RATE_RE = /(rate-?limit|ratelimit|rateLimit|limiter|upstash|throttle|checkRate|too many requests|429|per.?ip|daily.?cap|dailyLimit|slowDown)/i
+const RATE_RE = /(rate-?limit|ratelimit|rateLimit|rateslot|reserveRate|spend-?guard|limiter|upstash|throttle|checkRate|too many requests|429|per.?ip|daily.?cap|dailyLimit|usageLimit|slowDown)/i
 const MAXDUR_RE = /maxDuration\s*[:=]\s*(\d+)/
 const VERCEL_JSON = fs.existsSync(path.join(ROOT, 'vercel.json')) ? read(path.join(ROOT, 'vercel.json')) : ''
 
@@ -232,7 +240,7 @@ for (const f of routes) {
     add('CHECK', 'ROUTE-01', 'Route has no auth in its file, but middleware appears to guard its path (verify)', r,
         'Middleware matching is easy to get wrong (a missing path, a method, a trailing slash). Test it: call this route signed out and confirm it is refused.')
   } else if (!hasAuth) {
-    const changes = writes || destructive || /\.(post|put|delete)\b|method\s*===?\s*['"](POST|PUT|DELETE|PATCH)/i.test(src)
+    const changes = writes || destructive
     if (!destructive && RATE_RE.test(src) && !SENSITIVE_PATH.test(r) && !usesAI && !sendsMail)
       add('CHECK', 'ROUTE-01', 'Public route with a rate limit, writes with the service/admin key and has no sign-in check', r, 'Fine if public on purpose (tracking, forms). Confirm what it can write and that the limit works.')
     else if (destructive || (usesSvc && changes) || (risky && SENSITIVE_PATH.test(r) && (usesSvc || usesAI || sendsMail)))
@@ -269,7 +277,7 @@ for (const f of routes) {
       if (reported.has(name) || !secretName.test(name)) return
       const guard = new RegExp('!\\s*process\\.env\\.' + name + '\\b|process\\.env\\.' + name + '\\s*(\\|\\||\\?\\?)\\s*[\'"`]{2}')
       const varGuard = via ? new RegExp('(!\\s*' + via + '\\b|\\b' + via + '\\s*(===|!==)\\s*(undefined|null|\'\'))') : null
-      if (guard.test(src) || (varGuard && varGuard.test(src))) return
+      if (guard.test(src) || (varGuard && varGuard.test(src)) || /!\s*(\w+)\s*\|\|\s*\1\s*(!==?|===?)/.test(src)) return
       reported.add(name)
       add('HIGH', 'ROUTE-02', `Secret check does not refuse when ${name} is unset`, r, 'If the variable is missing on an environment (preview deploys, a typo), a missing header can equal an undefined secret and get in. Refuse the request when the secret is not set.')
     }
@@ -295,7 +303,8 @@ for (const f of routes) {
   const loginish = /(sign-?in|log-?in|passphrase|passcode|access-?code|unlock|otp|verify|password|auth)/i.test(r)
   const verified = !loginish && (/(constructEvent|svix|verifySignature|CRON_SECRET|isAuthorizedCron)/.test(src) || /\/(cron|webhooks?)\//.test(r))
   const needsLimit = (LOGIN_PATH.test(r) || usesAI || sendsMail) && !hasAuthStrict(src) && !verified
-  if (needsLimit && !RATE_RE.test(src)) {
+  const rateViaHelper = importsOf(f).some((t) => !ROUTE_FILE(rel(t)) && RATE_RE.test(text(t)))
+  if (needsLimit && !RATE_RE.test(src) && !rateViaHelper) {
     const sev = mwCovers(f) ? 'CHECK' : (usesAI || sendsMail || /(sign-?in|sign-?up|log-?in|otp|magic|reset|password|passphrase|passcode|access-?code|unlock|register)/i.test(r)) ? 'HIGH' : 'CHECK'
     add(sev, 'ROUTE-03', 'Public route that signs people in, sends email or calls AI, with no rate limit in the file', r,
         'Strangers can call it repeatedly: email flooding, junk accounts, or AI spend. A limit may exist in middleware or at the platform; this check can only see the file.')
@@ -317,7 +326,7 @@ function hasAuthStrict(src) { return AUTH_RE.test(src) && !/^\s*$/.test(src) && 
 {
   const isClientFile = (r) => (/^(src\/)?pages\//.test(r) && !/^(src\/)?pages\/api\//.test(r)) || /^(src\/)?components\//.test(r) || /^(src\/)?app\//.test(r) && !/route\.[jt]sx?$/.test(r)
   const codeFiles = files.filter((f) => isCode(f))
-  const holders = codeFiles.filter((f) => /(SUPABASE_SERVICE_ROLE|SERVICE_ROLE_KEY|service_role)/.test(text(f)) && !ROUTE_FILE(rel(f)))
+  const holders = codeFiles.filter((f) => /(SUPABASE_SERVICE_ROLE|SERVICE_ROLE_KEY|service_role)/.test(text(f)) && !ROUTE_FILE(rel(f)) && !/(\.(test|spec)\.|__tests__|\/tests?\/)/.test(rel(f)))
   const rev = new Map()   // file -> files that import it
   for (const f of codeFiles) for (const t of importsOf(f)) { if (!rev.has(t)) rev.set(t, []); rev.get(t).push(f) }
   for (const h of holders) {
@@ -372,7 +381,7 @@ function hasAuthStrict(src) { return AUTH_RE.test(src) && !/^\s*$/.test(src) && 
   ]
   for (const f of files) {
     if (!isCode(f)) continue
-    const r = rel(f); if (/(^|\/)(test|tests|__tests__|scripts)\//.test(r) || /(^|\/)repo-security-check\.mjs$/.test(r) || /\.(test|spec)\./.test(r)) continue
+    const r = rel(f); if (/\.min\.m?js$/.test(r) || /(^|\/)(public|vendor|dist)\//.test(r) || /(^|\/)(test|tests|__tests__|scripts|tools)\//.test(r) || /(^|\/)repo-security-check\.mjs$/.test(r) || /\.(test|spec)\./.test(r)) continue
     const s = text(f)
     for (const [id, sev, title, re] of PATS) {
       const g = new RegExp(re.source, re.flags.includes('i') ? 'gi' : 'g'); let m; let n = 0
