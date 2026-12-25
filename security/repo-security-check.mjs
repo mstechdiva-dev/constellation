@@ -43,9 +43,13 @@ const isGit = git('rev-parse', '--git-dir') !== null
 const SKIP_DIRS = new Set(['node_modules', '.git', '.next', 'dist', 'build', 'out', 'coverage', '.vercel', '.turbo', 'vendor', '__pycache__', '.venv', 'venv'])
 const CODE_EXT = /\.(m?[jt]sx?|cjs|py|rb|go|php|sql|ya?ml|json|toml|sh|env|md|html)$/i
 const files = []
+// fix: build/out/dist/coverage/vendor are only generated output beside a project manifest; deeper ones can be real routes (app/api/x/build)
+const OUTPUT_DIRS = new Set(['dist', 'build', 'out', 'coverage', 'vendor'])
+const MANIFESTS = ['package.json', 'composer.json', 'go.mod', 'Gemfile', 'pyproject.toml']
+const skipDir = (parent, name) => SKIP_DIRS.has(name) && (!OUTPUT_DIRS.has(name) || parent === ROOT || MANIFESTS.some((m) => fs.existsSync(path.join(parent, m))))
 ;(function walk(d) {
   for (const e of fs.readdirSync(d, { withFileTypes: true })) {
-    if (e.isDirectory()) { if (!SKIP_DIRS.has(e.name)) walk(path.join(d, e.name)) }
+    if (e.isDirectory()) { if (!skipDir(d, e.name)) walk(path.join(d, e.name)) }
     else if (e.isFile()) files.push(path.join(d, e.name))
   }
 })(ROOT)
@@ -96,7 +100,7 @@ function scanText(src, label, onHit) {
         const u = /:\/\/([^:@/]+):([^@/]+)@([^\s/'"?:]+)/.exec(m[0]) || []
         const pw = u[2] || '', host = u[3] || ''
         if (PLACEHOLDER.test(pw) || /^(pass(word)?|pwd|secret|xxx+|\*+|x+|\[.*\]|\$.*|%s|\{.*\}|user|your.*|changeme)$/i.test(pw)
-            || /(localhost|127\.0\.0\.1|example|host(name)?$|\bdb$|<|\$|\{|%s|\[|your)/i.test(host)) continue
+            || /(localhost|127\.0\.0\.1|example|^(db|host|hostname|db-?host|my-?host)$|<|\$|\{|%s|\[|your)/i.test(host)) continue // fix: only a bare "db"/"host" is a placeholder, not acme-prod-db
       }
       onHit(kind, lineOf(src, m.index))
     }
@@ -214,12 +218,14 @@ const ROUTE_FILE = (r) =>
   /^(src\/)?(routes|server\/routes|server\/api)\/.*\.[jt]sx?$/.test(r) || /^netlify\/functions\//.test(r) || /^supabase\/functions\/.*\.[jt]sx?$/.test(r)
 const routes = files.filter((f) => isCode(f) && ROUTE_FILE(rel(f)))
 
-const AUTH_RE = /(authenticate\w*|getUser\s*\(|getSession\s*\(|auth\(\)|requireAuth|withAuth|isAuthorized\w*|verifyToken|jwt\.verify|jwtVerify|CRON_SECRET|timingSafeEqual|req\.headers\.authorization|headers\.get\(['"]authorization|Authorization|x-api-key|constructEvent|svix|webhook\.verify|verifySignature|getToken\s*\(|currentUser|clerk|next-auth|getServerSession|supabase\.auth|auth\.getUser|checkAdmin|isAdmin|role\s*===?\s*['"]admin)/i
+// fix: only reading an incoming auth header counts; an outgoing Authorization / x-api-key header is not a sign-in check
+const AUTH_RE = /(authenticate\w*|getUser\s*\(|getSession\s*\(|auth\(\)|requireAuth|withAuth|isAuthorized\w*|verifyToken|jwt\.verify|jwtVerify|CRON_SECRET|timingSafeEqual|req(uest)?\.headers\.authorization|headers(\(\))?\.get\(\s*['"](authorization|x-api-key)|headers\[\s*['"](authorization|x-api-key)['"]\s*\](?!\s*=[^=])|\{[^}]*\bauthorization\b[^}]*\}\s*=\s*req(uest)?\.headers|constructEvent|svix|webhook\.verify|verifySignature|getToken\s*\(|currentUser|clerk|next-auth|getServerSession|supabase\.auth|auth\.getUser|checkAdmin|isAdmin|role\s*===?\s*['"]admin)/i
 const SERVICE_KEY_RE = /(SERVICE_ROLE|service_role|createPortalAdmin|supabaseAdmin|serviceClient|SUPABASE_SERVICE)/
 const AI_RE = /(anthropic|api\.openai\.com|openai\.|@anthropic-ai|messages\.create|chat\.completions|generateContent)/i
 const EMAIL_RE = /(resend|sendgrid|nodemailer|sendMail|emails\.send|postmark|mailgun|ses\.send)/i
-const DESTRUCTIVE_RE = /(\.delete\s*\(|\.truncate|\bDROP\s+TABLE|\bTRUNCATE\b|rmSync|unlink)/i
-const WRITE_RE = /(\.insert\s*\(|\.update\s*\(|\.upsert\s*\(|\.delete\s*\(|\.rpc\s*\()/
+// fix: raw SQL writes (sql`DELETE FROM ...`) count the same as query-builder calls
+const DESTRUCTIVE_RE = /(\.delete\s*\(|\.truncate|\bDELETE\s+FROM\b|\bDROP\s+TABLE|\bTRUNCATE\b|rmSync|unlink)/i
+const WRITE_RE = /(\.insert\s*\(|\.update\s*\(|\.upsert\s*\(|\.delete\s*\(|\.rpc\s*\(|\b[Ii][Nn][Ss][Ee][Rr][Tt]\s+[Ii][Nn][Tt][Oo]\b|\b[Dd][Ee][Ll][Ee][Tt][Ee]\s+[Ff][Rr][Oo][Mm]\b|\b(UPDATE|update)\s+[^\s;'"`]+\s+(SET|set)\b)/
 const SENSITIVE_PATH = /(admin|backfill|cron|internal|migrate|seed|debug|reset|purge|cleanup|refresh|sync|import)/i
 const LOGIN_PATH = /(sign-?in|sign-?up|log-?in|register|otp|magic|verify|reset|password|passphrase|passcode|access-?code|unlock|auth|subscribe|contact|lead|newsletter|invite|send)/i
 const RATE_RE = /(rate-?limit|ratelimit|rateLimit|rateslot|reserveRate|spend-?guard|limiter|upstash|throttle|checkRate|too many requests|429|per.?ip|daily.?cap|dailyLimit|usageLimit|slowDown)/i

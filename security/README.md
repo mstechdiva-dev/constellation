@@ -1,6 +1,6 @@
 # Security check kit (reusable)
 
-Read-only checks you can drop into any project. Nothing here changes a database or a repo, and neither prints secret values.
+Read-only checks you can drop into any project. Nothing here changes a database or a repo, and neither prints secret values. In policy rules, quoted text is shown as `'***'` apart from a few common words such as `service_role`; numbers are shown as they are.
 
 ## 1. Database checks: pick the file that matches the database
 
