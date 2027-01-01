@@ -1,15 +1,21 @@
 #!/usr/bin/env node
-// REPO SECURITY CHECK (reusable)
+// REPO SECURITY CHECK for Constellation (mstechdiva-dev/constellation)
 //
-// Read only. No dependencies. Needs Node 18 or newer (and git, plus npm if you
-// want the vulnerability check).
+// What this project is, from its code: plain JavaScript (Node 22, no packages).
+// A GitHub Action reads the owner's repos, private ones included, through the
+// GitHub API, builds site/data.json and publishes the static page in site/ to
+// GitHub Pages. There is no database, no server, no routes and no sign-in.
+// The powerful access is the GitHub token and the other repository secrets used
+// by .github/workflows/update.yml, and this repository is public.
+//
+// Read only. No dependencies. Needs Node 18 or newer and git (plus npm if the
+// project ever gains packages).
 //
 //   node repo-security-check.mjs [path-to-repo] [options]
 //
-//   --url https://example.com   also look at the live site's response headers (one GET request)
-//   --no-history                skip the git history secret scan
-//   --no-audit                  skip `npm audit` (it needs network access)
-//   --out report.md             also write the report to a file
+//   --no-history      skip the git history secret scan
+//   --no-audit        skip `npm audit` (it needs network access)
+//   --out report.md   also write the report to a file
 //
 // It NEVER prints the value of a secret. It prints the file, the line number and
 // the kind of secret it looks like, and for history hits the short commit id.
@@ -25,10 +31,9 @@ import { execFileSync, spawn } from 'node:child_process'
 const args = process.argv.slice(2)
 const flag = (n) => args.includes(n)
 const opt = (n) => { const i = args.indexOf(n); return i >= 0 ? args[i + 1] : null }
-const optValues = new Set(['--url', '--out'])
+const optValues = new Set(['--out'])
 const positional = args.filter((a, i) => !a.startsWith('--') && !optValues.has(args[i - 1]))
 const ROOT = path.resolve(positional[0] || '.')
-const LIVE_URL = opt('--url')
 const OUT = opt('--out')
 if (!fs.existsSync(ROOT)) { console.error(`Path not found: ${ROOT}`); process.exit(2) }
 
@@ -41,7 +46,7 @@ const isGit = git('rev-parse', '--git-dir') !== null
 
 // --------------------------------------------------------------------- files
 const SKIP_DIRS = new Set(['node_modules', '.git', '.next', 'dist', 'build', 'out', 'coverage', '.vercel', '.turbo', 'vendor', '__pycache__', '.venv', 'venv'])
-const CODE_EXT = /\.(m?[jt]sx?|cjs|py|rb|go|php|sql|ya?ml|json|toml|sh|env|md|html)$/i
+const CODE_EXT = /\.(m?[jt]sx?|cjs|py|rb|go|php|sql|ya?ml|json|toml|sh|env|md|html|css|txt)$/i
 const files = []
 // fix: build/out/dist/coverage/vendor are only generated output beside a project manifest; deeper ones can be real routes (app/api/x/build)
 const OUTPUT_DIRS = new Set(['dist', 'build', 'out', 'coverage', 'vendor'])
@@ -73,16 +78,14 @@ const SECRET_PATTERNS = [
   ['SendGrid API key', /\bSG\.[0-9a-zA-Z_-]{16,}\.[0-9a-zA-Z_-]{16,}\b/],
   ['Google API key', /\bAIza[0-9A-Za-z_-]{35}\b/],
   ['Private key block', /-----BEGIN (RSA |EC |OPENSSH |DSA |PGP )?PRIVATE KEY-----/],
+  ['Value written next to a token or salt name this project uses', /\b(GH_FETCH_TOKEN|GH_TOKEN|STAR_SALT)[ \t]*[=:][ \t]*['"]?[A-Za-z0-9_+\/-]{20,}/],
+  ['Private repo mapping written into a file', /\b(SITE_NAMES|VENTURE_MAP|ANNOUNCED_VENTURES)[ \t]*[=:][ \t]*['"]?[\[{][ \t]*\\?["'][^"'\n]+["']/],
   ['Database URL with password', /\b(postgres(ql)?|mysql|mongodb(\+srv)?|redis):\/\/[^\s:@/'"]+:[^\s@/'"]{3,}@[^\s'"]+/],
 ]
-// Supabase / generic JWTs: decode the payload to see if it is a service-role key.
 const JWT_RE = /\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g
-const GENERIC_ASSIGN = /\b([A-Za-z0-9_]*(secret|api_?key|apikey|passwd|password|private_?key|access_?token|auth_?token)[A-Za-z0-9_]*)\s*[:=]\s*['"`]([^'"`\s]{16,})['"`]/gi
+const GENERIC_ASSIGN = /\b([A-Za-z0-9_]*(secret|salt|api_?key|apikey|passwd|password|private_?key|access_?token|auth_?token)[A-Za-z0-9_]*)\s*[:=]\s*['"`]([^'"`\s]{16,})['"`]/gi
 const PLACEHOLDER = /(your[_-]|example|placeholder|changeme|xxxx|<[^>]+>|\.\.\.|process\.env|\$\{|test|dummy|sample|todo|redacted|insert)/i
 
-function jwtRole(tok) {
-  try { return JSON.parse(Buffer.from(tok.split('.')[1], 'base64url').toString('utf8')).role || null } catch { return null }
-}
 // Obvious fakes: alphabet or digit runs, or a value with very few distinct characters.
 const looksFake = (v) => {
   const t = v.replace(/^(sk-ant-|sk-proj-|sk-|ghp_|gho_|ghs_|ghu_|ghr_|github_pat_|xox[abprs]-|re_|SG\.|AKIA|sk_live_|rk_live_)/, '')
@@ -106,12 +109,7 @@ function scanText(src, label, onHit) {
     }
   }
   let m; JWT_RE.lastIndex = 0
-  while ((m = JWT_RE.exec(src))) {
-    const role = jwtRole(m[0])
-    if (role === 'service_role') onHit('Supabase service-role key (bypasses all row security)', lineOf(src, m.index))
-    else if (role === 'anon') { /* the anon key is public by design */ }
-    else if (role) onHit(`JWT with role "${role}"`, lineOf(src, m.index))
-  }
+  while ((m = JWT_RE.exec(src))) onHit('Signed token (JWT)', lineOf(src, m.index))
   GENERIC_ASSIGN.lastIndex = 0
   while ((m = GENERIC_ASSIGN.exec(src))) {
     if (PLACEHOLDER.test(m[3]) || PLACEHOLDER.test(m[1] + '=' + m[3]) || /(secret|password|passwd|fake|mock|sample)/i.test(m[3])) continue
@@ -185,269 +183,157 @@ async function historyScan() {
 }
 
 
-// ---- local import resolver (shared by the route and client checks)
-const resolveImport = (from, spec) => {
-  let base
-  if (spec.startsWith('.')) base = path.resolve(path.dirname(from), spec)
-  else if (/^[@~]\//.test(spec)) base = path.join(ROOT, fs.existsSync(path.join(ROOT, 'src')) && !fs.existsSync(path.join(ROOT, spec.slice(2).split('/')[0])) ? 'src' : '', spec.slice(2))
-  else return null
-  for (const c of ['', '.js', '.jsx', '.ts', '.tsx', '.mjs', '/index.js', '/index.ts', '/index.tsx', '/index.jsx']) { try { if (fs.statSync(base + c).isFile()) return base + c } catch {} }
-  return null
-}
-const importsOf = (f) => { const out = []; const re = /(?:import[^'"]*from\s*|import\s*|require\(\s*|import\(\s*)['"]([^'"]+)['"]/g; let m; const s = text(f); while ((m = re.exec(s))) { const t = resolveImport(f, m[1]); if (t) out.push(t) } return out }
+// ------------------------------------------------ 3. what this project must keep true
+// Comments are blanked (not removed) so line numbers stay right.
+const blank = (m) => m.replace(/[^\n]/g, ' ')
+const code = (f) => text(f).replace(/\/\*[\s\S]*?\*\//g, blank).replace(/(^|[\s;{}])\/\/.*$/gm, blank)
+const isTestFile = (r) => /\.(test|spec)\.[a-z]+$/i.test(r) || /(^|\/)(test|tests|__tests__)\//i.test(r) || r === 'scripts/lib/fixture.mjs'
+const appFiles = files.filter((f) => !/^security\//.test(rel(f)) && !isTestFile(rel(f)))
+const hit = (s, re) => { const m = re.exec(s); return m ? lineOf(s, m.index) : 0 }
 
-
-// ---- middleware: which paths does it guard? (lower-confidence signal, shown at a lower level, never hidden)
-const mwFiles = files.filter((f) => /^(src\/)?middleware\.[mc]?[jt]s$/.test(rel(f)))
-const mwSrc = mwFiles.map((f) => text(f)).join('\n')
-const mwHasAuth = mwSrc && /(redirect|NextResponse\.(redirect|rewrite)|401|403|getToken|getUser|getSession|auth\(|jwt|cookie|authorization|clerk|next-auth|supabase)/i.test(mwSrc)
-const mwPrefixes = []
-if (mwHasAuth) {
-  for (const m of mwSrc.matchAll(/['"`](\/[A-Za-z0-9_\-\/]*?)(?:\/?:[a-z]+[*+?]?|\(\.\*\)|\*)?['"`]/g)) mwPrefixes.push(m[1].replace(/\/$/, ''))
-}
-const mwCovers = (routeFile) => {
-  if (!mwHasAuth) return false
-  const url = '/' + rel(routeFile).replace(/^(src\/)?pages\//, '').replace(/^(src\/)?app\//, '').replace(/\/route\.[jt]sx?$/, '').replace(/\.[jt]sx?$/, '').replace(/\/index$/, '')
-  if (/(matcher)/.test(mwSrc) && /\/api\/\(\?!|\(\?!api/.test(mwSrc)) return false   // matcher excludes /api
-  return mwPrefixes.some((pre) => pre && pre !== '/' && (url === pre || url.startsWith(pre + '/')))
-}
-
-// ---------------------------------------------------- 3. routes / API surface
-const ROUTE_FILE = (r) =>
-  /^(src\/)?pages\/api\//.test(r) || /^(src\/)?app\/.*\/route\.[jt]sx?$/.test(r) || /^api\/[^/]+.*\.[jt]sx?$/.test(r) ||
-  /^(src\/)?(routes|server\/routes|server\/api)\/.*\.[jt]sx?$/.test(r) || /^netlify\/functions\//.test(r) || /^supabase\/functions\/.*\.[jt]sx?$/.test(r)
-const routes = files.filter((f) => isCode(f) && ROUTE_FILE(rel(f)))
-
-// fix: only reading an incoming auth header counts; an outgoing Authorization / x-api-key header is not a sign-in check
-const AUTH_RE = /(authenticate\w*|getUser\s*\(|getSession\s*\(|auth\(\)|requireAuth|withAuth|isAuthorized\w*|verifyToken|jwt\.verify|jwtVerify|CRON_SECRET|timingSafeEqual|req(uest)?\.headers\.authorization|headers(\(\))?\.get\(\s*['"](authorization|x-api-key)|headers\[\s*['"](authorization|x-api-key)['"]\s*\](?!\s*=[^=])|\{[^}]*\bauthorization\b[^}]*\}\s*=\s*req(uest)?\.headers|constructEvent|svix|webhook\.verify|verifySignature|getToken\s*\(|currentUser|clerk|next-auth|getServerSession|supabase\.auth|auth\.getUser|checkAdmin|isAdmin|role\s*===?\s*['"]admin)/i
-const SERVICE_KEY_RE = /(SERVICE_ROLE|service_role|createPortalAdmin|supabaseAdmin|serviceClient|SUPABASE_SERVICE)/
-const AI_RE = /(anthropic|api\.openai\.com|openai\.|@anthropic-ai|messages\.create|chat\.completions|generateContent)/i
-const EMAIL_RE = /(resend|sendgrid|nodemailer|sendMail|emails\.send|postmark|mailgun|ses\.send)/i
-// fix: raw SQL writes (sql`DELETE FROM ...`) count the same as query-builder calls
-const DESTRUCTIVE_RE = /(\.delete\s*\(|\.truncate|\bDELETE\s+FROM\b|\bDROP\s+TABLE|\bTRUNCATE\b|rmSync|unlink)/i
-const WRITE_RE = /(\.insert\s*\(|\.update\s*\(|\.upsert\s*\(|\.delete\s*\(|\.rpc\s*\(|\b[Ii][Nn][Ss][Ee][Rr][Tt]\s+[Ii][Nn][Tt][Oo]\b|\b[Dd][Ee][Ll][Ee][Tt][Ee]\s+[Ff][Rr][Oo][Mm]\b|\b(UPDATE|update)\s+[^\s;'"`]+\s+(SET|set)\b)/
-const SENSITIVE_PATH = /(admin|backfill|cron|internal|migrate|seed|debug|reset|purge|cleanup|refresh|sync|import)/i
-const LOGIN_PATH = /(sign-?in|sign-?up|log-?in|register|otp|magic|verify|reset|password|passphrase|passcode|access-?code|unlock|auth|subscribe|contact|lead|newsletter|invite|send)/i
-const RATE_RE = /(rate-?limit|ratelimit|rateLimit|rateslot|reserveRate|spend-?guard|limiter|upstash|throttle|checkRate|too many requests|429|per.?ip|daily.?cap|dailyLimit|usageLimit|slowDown)/i
-const MAXDUR_RE = /maxDuration\s*[:=]\s*(\d+)/
-const VERCEL_JSON = fs.existsSync(path.join(ROOT, 'vercel.json')) ? read(path.join(ROOT, 'vercel.json')) : ''
-
-let publicWithAI = 0
-for (const f of routes) {
-  const r = rel(f), src = text(f).replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '')  // comments don't count
-  const viaHelper = importsOf(f).some((t) => !ROUTE_FILE(rel(t)) && AUTH_RE.test(text(t)))
-  const hasAuth = AUTH_RE.test(src) || viaHelper
-  const usesSvc = SERVICE_KEY_RE.test(src) || /from\s+['"][^'"]*(admin|service)[^'"]*['"]/i.test(src)
-  const usesAI = AI_RE.test(src), sendsMail = EMAIL_RE.test(src)
-  const destructive = DESTRUCTIVE_RE.test(src), writes = WRITE_RE.test(src)
-  const risky = usesSvc || usesAI || sendsMail || destructive
-
-  if (!hasAuth && mwCovers(f)) {
-    add('CHECK', 'ROUTE-01', 'Route has no auth in its file, but middleware appears to guard its path (verify)', r,
-        'Middleware matching is easy to get wrong (a missing path, a method, a trailing slash). Test it: call this route signed out and confirm it is refused.')
-  } else if (!hasAuth) {
-    const changes = writes || destructive
-    if (!destructive && RATE_RE.test(src) && !SENSITIVE_PATH.test(r) && !usesAI && !sendsMail)
-      add('CHECK', 'ROUTE-01', 'Public route with a rate limit, writes with the service/admin key and has no sign-in check', r, 'Fine if public on purpose (tracking, forms). Confirm what it can write and that the limit works.')
-    else if (destructive || (usesSvc && changes) || (risky && SENSITIVE_PATH.test(r) && (usesSvc || usesAI || sendsMail)))
-      add('HIGH', 'ROUTE-01', 'Route has no sign-in or secret check but can change data or use powerful access', r,
-          'Uses ' + [usesSvc && 'the service/admin database key', destructive && 'delete/truncate', usesAI && 'an AI API', sendsMail && 'email sending'].filter(Boolean).join(', ') + '. Anyone who finds the URL can call it.')
-    else if (usesAI || sendsMail)
-      add('HIGH', 'ROUTE-01', 'Route has no sign-in or secret check but costs money or sends email', r,
-          'Uses ' + [usesAI && 'an AI API', sendsMail && 'email sending'].filter(Boolean).join(', ') + '. Check whether it is limited some other way.')
-    else if (usesSvc)
-      add('CHECK', 'ROUTE-01', 'Public route reads with the service/admin database key (skips row security)', r, 'Fine if it returns only public data; make sure it never returns whole rows of private data.')
-    else if (SENSITIVE_PATH.test(r) || writes)
-      add('CHECK', 'ROUTE-01', 'Route changes data or has an admin-sounding name but no sign-in check', r, 'No auth indicator found in the file or the local files it imports. It may check elsewhere (middleware).')
-    else add('INFO', 'ROUTE-01', 'Public route with no auth check (reads only?)', r)
-  }
-  // fail-open secret checks
-  {
-    // Only a COMPARISON of the incoming header counts (not an outgoing "Authorization: Bearer ${KEY}" header).
-    const cmp = /(!==?|===?)\s*`Bearer\s*\$\{\s*process\.env\.([A-Z0-9_]+)\s*\}`|`Bearer\s*\$\{\s*process\.env\.([A-Z0-9_]+)\s*\}`\s*(!==?|===?)/.exec(src)
-    if (cmp) {
-      const v = cmp[2] || cmp[3]
-      if (!new RegExp('!\\s*process\\.env\\.' + v + '\\b').test(src))
-        add('HIGH', 'ROUTE-02', `Secret compared as "Bearer \${process.env.${v}}" with no check that it is set`, r, 'If the variable is missing on an environment (preview deploys, a typo), the header "Bearer undefined" gets in.')
-    }
-  }
-  if (/if\s*\(\s*!\s*\w*secret\w*\s*\)\s*return\s+true/i.test(src))
-    add('HIGH', 'ROUTE-02', 'Auth helper allows everything when the secret is not set (fails open)', r, 'Should refuse when the secret is missing.')
-  // guards that stay open when their secret is unset, and plain (non constant-time) secret comparisons
-  {
-    const vars = new Map()
-    for (const m of src.matchAll(/(?:const|let|var)\s+(\w+)\s*=\s*process\.env\.([A-Z0-9_]+)/g)) vars.set(m[1], m[2])
-    const secretName = /(SECRET|TOKEN|PASSPHRASE|PASSWORD|PASSCODE|KEY|CODE|SIGNING)/
-    const reported = new Set()
-    const unguarded = (name, via) => {
-      if (reported.has(name) || !secretName.test(name)) return
-      const guard = new RegExp('!\\s*process\\.env\\.' + name + '\\b|process\\.env\\.' + name + '\\s*(\\|\\||\\?\\?)\\s*[\'"`]{2}')
-      const varGuard = via ? new RegExp('(!\\s*' + via + '\\b|\\b' + via + '\\s*(===|!==)\\s*(undefined|null|\'\'))') : null
-      if (guard.test(src) || (varGuard && varGuard.test(src)) || /!\s*(\w+)\s*\|\|\s*\1\s*(!==?|===?)/.test(src)) return
-      reported.add(name)
-      add('HIGH', 'ROUTE-02', `Secret check does not refuse when ${name} is unset`, r, 'If the variable is missing on an environment (preview deploys, a typo), a missing header can equal an undefined secret and get in. Refuse the request when the secret is not set.')
-    }
-    for (const m of src.matchAll(/(!==?|===?)\s*process\.env\.([A-Z0-9_]+)|process\.env\.([A-Z0-9_]+)\s*(!==?|===?)/g)) {
-      const name = m[2] || m[3]
-      const ctx = src.slice(Math.max(0, m.index - 140), m.index + 140)
-      if (/(headers|query|body|searchParams|authorization|passphrase|password|passcode|token|secret|cookie)/i.test(ctx) && !/(NODE_ENV|VERCEL_ENV|NEXT_PUBLIC)/.test(name)) unguarded(name, null)
-    }
-    for (const [v, name] of vars) if (new RegExp('(!==?|===?)\\s*' + v + '\\b|\\b' + v + '\\s*(!==?|===?)').test(src)) unguarded(name, v)
-    // guard that is only enforced when the secret exists:  if (SECRET && header !== SECRET) return 401
-    if (/if\s*\(\s*(process\.env\.[A-Z0-9_]*(SECRET|TOKEN|KEY)[A-Z0-9_]*|\w*(secret|token)\w*)\s*&&[^)]*(!==?)/i.test(src))
-      add('HIGH', 'ROUTE-02', 'Check only runs when the secret is set (open when it is not)', r, 'Written as "if (secret && header !== secret) refuse": with no secret set, everyone gets in.')
-    // comparing a submitted passphrase / code / password to a secret with plain ===
-    if (/(passphrase|passcode|access_?code|accessCode|password|pass)\w*\s*(!==?|===?)\s*(process\.env|\w*(secret|passphrase|expected)\w*)|(!==?|===?)\s*process\.env\.\w*(PASSPHRASE|PASSCODE|ACCESS|PASSWORD)\w*/i.test(src) && !/timingSafeEqual/.test(src))
-      add('HIGH', 'ROUTE-06', 'Passphrase / access code compared with plain === or !== (not constant-time)', r, 'Combine with no attempt limit and it can be guessed. Use crypto.timingSafeEqual on equal-length hashes and limit attempts per IP.')
-  }
-  // login cookie whose value is the secret itself
-  if (/(set-cookie|cookies\(\)\.set|cookies\.set|res\.cookie|cookie\.serialize|serialize\()[\s\S]{0,240}?process\.env\.[A-Z0-9_]*(SECRET|TOKEN|PASSPHRASE|PASSWORD|SESSION|KEY)/i.test(src)
-      || /(const|let)\s+(\w+)\s*=\s*process\.env\.[A-Z0-9_]*(SECRET|TOKEN|PASSPHRASE|PASSWORD|SESSION)[A-Z0-9_]*[\s\S]{0,600}?(set-cookie|cookies?\.set|res\.cookie)[^\n]*\b\2\b/i.test(src))
-    add('HIGH', 'COOKIE-01', 'Login cookie appears to carry the secret itself', r, 'Anyone who sees the cookie once (logs, a shared screen) has the secret forever. Store a random session id or a signed, expiring value instead.')
-  if (/set-cookie/i.test(src) && !/httponly/i.test(src)) add('CHECK', 'COOKIE-02', 'Cookie set without HttpOnly in this file', r, 'Add HttpOnly, Secure and SameSite for login cookies.')
-  // rate limits
-  const loginish = /(sign-?in|log-?in|passphrase|passcode|access-?code|unlock|otp|verify|password|auth)/i.test(r)
-  const verified = !loginish && (/(constructEvent|svix|verifySignature|CRON_SECRET|isAuthorizedCron)/.test(src) || /\/(cron|webhooks?)\//.test(r))
-  const needsLimit = (LOGIN_PATH.test(r) || usesAI || sendsMail) && !hasAuthStrict(src) && !verified
-  const rateViaHelper = importsOf(f).some((t) => !ROUTE_FILE(rel(t)) && RATE_RE.test(text(t)))
-  if (needsLimit && !RATE_RE.test(src) && !rateViaHelper) {
-    const sev = mwCovers(f) ? 'CHECK' : (usesAI || sendsMail || /(sign-?in|sign-?up|log-?in|otp|magic|reset|password|passphrase|passcode|access-?code|unlock|register)/i.test(r)) ? 'HIGH' : 'CHECK'
-    add(sev, 'ROUTE-03', 'Public route that signs people in, sends email or calls AI, with no rate limit in the file', r,
-        'Strangers can call it repeatedly: email flooding, junk accounts, or AI spend. A limit may exist in middleware or at the platform; this check can only see the file.')
-  }
-  // AI route time limit
-  if (usesAI) {
-    const m = MAXDUR_RE.exec(src)
-    const vj = VERCEL_JSON && /maxDuration/.test(VERCEL_JSON)
-    if (!m && !vj) add('CHECK', 'ROUTE-04', 'AI route sets no time limit in code', r, 'No maxDuration found. Platform defaults vary by plan; AI calls can run a long time. Time a real run and compare with the limit.')
-    else if (m && Number(m[1]) < 120) add('CHECK', 'ROUTE-04', `AI route time limit is ${m[1]}s`, r, 'Long model calls (reports, summaries) can run longer than that. Time a real run; if it comes close, raise the limit.')
-  }
-  // CORS wildcard on writing routes
-  if (/Access-Control-Allow-Origin['"]?\s*[,:]\s*['"]\*['"]/.test(src) && (writes || destructive || /method\s*===?\s*['"](POST|PUT|DELETE)/.test(src)))
-    add('CHECK', 'ROUTE-05', 'Route that writes data allows any website to call it (CORS *)', r, 'Fine for public read data; unneeded on write routes.')
-}
-function hasAuthStrict(src) { return AUTH_RE.test(src) && !/^\s*$/.test(src) && /(getUser|authenticate|getSession|requireAuth|withAuth|getServerSession|currentUser)/i.test(src) }
-
-// ------------------------------------------- 4. service key near browser code
+// ---- published data and the leak check's private context must never be in git
 {
-  const isClientFile = (r) => (/^(src\/)?pages\//.test(r) && !/^(src\/)?pages\/api\//.test(r)) || /^(src\/)?components\//.test(r) || /^(src\/)?app\//.test(r) && !/route\.[jt]sx?$/.test(r)
-  const codeFiles = files.filter((f) => isCode(f))
-  const holders = codeFiles.filter((f) => /(SUPABASE_SERVICE_ROLE|SERVICE_ROLE_KEY|service_role)/.test(text(f)) && !ROUTE_FILE(rel(f)) && !/(\.(test|spec)\.|__tests__|\/tests?\/)/.test(rel(f)))
-  const rev = new Map()   // file -> files that import it
-  for (const f of codeFiles) for (const t of importsOf(f)) { if (!rev.has(t)) rev.set(t, []); rev.get(t).push(f) }
-  for (const h of holders) {
-    const r = rel(h)
-    if (isClientFile(r)) {
-      const gssp = /(getServerSideProps|getStaticProps|getInitialProps)/.test(text(h))
-      add(gssp ? 'CHECK' : 'HIGH', 'CLIENT-01', 'Browser-side file refers to the service-role key', r,
-          gssp ? 'Has getServerSideProps/getStaticProps, so it may only run on the server. Confirm.' : 'The service key skips all row security and must only run on the server.')
-      continue
-    }
-    const seen = new Set([h]), q = [h], clients = []
-    while (q.length) { const x = q.shift(); for (const y of rev.get(x) || []) { if (seen.has(y) || ROUTE_FILE(rel(y))) continue; seen.add(y); q.push(y); if (isClientFile(rel(y))) clients.push(rel(y)) } }
-    if (clients.length) add('CHECK', 'CLIENT-01', 'Server module that reads the service-role key is imported by browser-side files', r,
-      `${clients.length} browser-side file(s) import it, e.g. ${clients.slice(0, 2).join(', ')}. The key itself is not bundled unless its variable name starts with NEXT_PUBLIC_ / VITE_ etc., but keep service-key code in server-only files so a slip cannot ship it.`)
-  }
-  // public env vars that look like secrets
-  const pub = /\b(NEXT_PUBLIC|VITE|REACT_APP|PUBLIC|EXPO_PUBLIC)_[A-Z0-9_]*(SECRET|SERVICE|PRIVATE|PASSWORD|TOKEN)[A-Z0-9_]*\b/g
-  const seen = new Set()
-  for (const f of files) {
-    if (!CODE_EXT.test(f) && !ENV_FILE.test(rel(f))) continue
-    const s = text(f); let m; pub.lastIndex = 0
-    while ((m = pub.exec(s))) { const k = m[0]; if (seen.has(k)) continue; seen.add(k)
-      add(/TOKEN/.test(k) && !/(SECRET|SERVICE|PRIVATE|PASSWORD)/.test(k) ? 'CHECK' : 'HIGH', 'CLIENT-02', `Variable name says it is both public and secret: ${k}`, `${rel(f)}:${lineOf(s, m.index)}`, 'Variables with these prefixes are shipped to every visitor\'s browser. Some tokens (a Mapbox pk. token, a Stripe publishable key) are meant to be public: check which kind it is.') }
+  const PRIVATE_OUTPUT = /^(site\/data\.json|\.tmp\/.*|.*leak-ctx.*\.json)$/
+  if (isGit) {
+    for (const r of (git('ls-files') || '').split('\n')) if (PRIVATE_OUTPUT.test(r))
+      add('HIGH', 'DATA-01', 'Build output or private leak-check context is committed', r, 'site/data.json is built by the Action and .tmp holds private repo names. Neither belongs in git.')
+    const ever = (git('log', '--all', '--diff-filter=A', '--name-only', '--pretty=format:') || '').split('\n')
+    for (const r of new Set(ever.filter((x) => PRIVATE_OUTPUT.test(x))))
+      add('HIGH', 'DATA-01', 'Build output or private leak-check context was committed at some point in history', r, 'Read what it held. Deleting the file does not remove it from history.')
+    const gi = read(path.join(ROOT, '.gitignore'))
+    for (const want of ['site/data.json', '.tmp/']) if (!gi.split('\n').some((l) => l.trim() === want))
+      add('CHECK', 'DATA-02', `.gitignore no longer lists ${want}`, '.gitignore')
   }
 }
 
+// ---- browser code (everything under site/ is published to the world)
+for (const f of appFiles) {
+  const r = rel(f); if (!/^site\/.*\.(m?js|html|css|json)$/.test(r) || /(^|\/)data(\.sample)?\.json$/.test(r)) continue
+  const s = /\.json$/.test(r) ? text(f) : code(f)
+  let n = hit(s, /\.(inner|outer)HTML\s*\+?=|insertAdjacentHTML|document\.write|createContextualFragment|\beval\s*\(|new\s+Function\s*\(/)
+  if (n) add('HIGH', 'WEB-01', 'Page turns text into HTML or code', `${r}:${n}`, 'Commit messages and titles end up on this page. Keep using textContent.')
+  n = hit(s, /\b(postgres(ql)?|mysql|mongodb(\+srv)?|redis|libsql):\/\/|\b(DATABASE_URL|GH_TOKEN|GH_FETCH_TOKEN|STAR_SALT|SITE_NAMES|VENTURE_MAP)\b|api\.github\.com|authorization['"]?\s*:/i)
+  if (n) add('HIGH', 'WEB-02', 'Browser code refers to a database address, a token or the private GitHub data', `${r}:${n}`, 'The page should only load data.json. Anything in site/ is visible to every visitor.')
+  n = hit(s, /<(script|link|iframe|img)\b[^>]*\b(src|href)\s*=\s*['"]?(https?:)?\/\//i)
+  if (n) add('CHECK', 'WEB-03', 'Page loads something from another site', `${r}:${n}`)
+}
 
-// ----------------------------------------------- account-wide tokens in hooks and scripts
+// ---- the build scripts hold the token and see private repo names
+for (const f of appFiles) {
+  const r = rel(f); if (!isCode(f) || /^site\//.test(r)) continue
+  const s = code(f)
+  for (const m of s.matchAll(/\b(https?|wss?):\/\/([A-Za-z0-9.-]+|\$\{)/g)) {
+    if (!['api.github.com', '127.0.0.1', 'localhost', 'x'].includes(m[2]))
+      add('HIGH', 'TOK-01', 'Code refers to a network address other than the GitHub API', `${r}:${lineOf(s, m.index)}`, 'These scripts run with the token and private data. Confirm nothing is sent there.')
+  }
+  for (const m of s.matchAll(/console\.\w+\(.*$/gm)) {
+    if (/::add-mask::/.test(m[0])) continue // hides the value in the log
+    if (/\$\{[^}]*(token|salt|process\.env|\.name\b(?!\.length)|\.title|\.headline|privateNames(?!\.length))|[(,]\s*(token|salt|raw|ctx|config|process\.env|privateNames)\b(?!\.length)/i.test(m[0]))
+      add('HIGH', 'TOK-02', 'Log line may print a secret or private repo data', `${r}:${lineOf(s, m.index)}`, 'Action logs of a public repository are public.')
+  }
+}
+
+// ---- no server: the only one allowed is the local preview, scripts/serve.mjs
 {
-  const TOK = /\b(SUPABASE_ACCESS_TOKEN|NEON_API_KEY|VERCEL_TOKEN|NETLIFY_AUTH_TOKEN|CLOUDFLARE_API_TOKEN|RAILWAY_TOKEN|RENDER_API_KEY|FLY_API_TOKEN|DIGITALOCEAN_ACCESS_TOKEN|GH_TOKEN|GITHUB_TOKEN)\b/
-  for (const f of files) {
-    const r = rel(f)
-    if (!(/^\.claude\//.test(r) || /(^|\/)hooks?\//.test(r) || /\.sh$/.test(r))) continue
-    const s = text(f); const m = TOK.exec(s); if (!m) continue
-    add('HIGH', 'REPO-06', `Account-wide token (${m[1]}) used in a hook or script`, `${r}:${lineOf(s, m.index)}`,
-      'These tokens can manage every project on the account, not just this one. If a hook copies it into session environments, anything running there can use it. Prefer a token limited to one project, or none.')
+  const PREVIEW = 'scripts/serve.mjs'
+  const WRITES = /\b(writeFile|writeFileSync|appendFile|appendFileSync|createWriteStream|unlink|unlinkSync|rm|rmSync)\b|\bINSERT\s+INTO\b|\bDELETE\s+FROM\b|\.(insert|update|upsert|delete)\s*\(/i
+  for (const f of appFiles) {
+    const r = rel(f); if (!isCode(f) || /^site\//.test(r)) continue
+    const s = code(f)
+    const listens = hit(s, /\bcreateServer\s*\(|\.listen\s*\(|\bBun\.serve\b|\bDeno\.serve\b/)
+    const routeFile = /^(src\/)?(api|pages\/api|netlify\/functions|supabase\/functions|functions)\/|(^|\/)route\.[jt]s$/.test(r)
+    if (r === PREVIEW) {
+      if (WRITES.test(s)) add('HIGH', 'SRV-02', 'The local preview server now writes or deletes', r, 'It is meant to be read only.')
+      if (listens && !/\.listen\s*\([^)]*['"](127\.0\.0\.1|localhost|::1)['"]/.test(s)) add('HIGH', 'SRV-02', 'The local preview server is not limited to this computer', `${r}:${listens}`, "Pass '127.0.0.1' to listen().")
+    } else if (listens || routeFile) {
+      add(WRITES.test(s) ? 'HIGH' : 'CHECK', 'SRV-01', WRITES.test(s) ? 'New server or route that writes data' : 'New server or route', r,
+          'This project is a static page with no routes. This check knows nothing about who may call it.')
+    }
   }
 }
 
-// ----------------------------------------------------------- 5. code patterns
+// ---- no database: say so if one appears
+{
+  for (const f of appFiles) if (/\.sql$/i.test(rel(f))) add('CHECK', 'DB-01', 'SQL file in a project with no database', rel(f), 'This kit has no database check. Nothing here looks at who can read or write the tables.')
+  const pj = read(path.join(ROOT, 'package.json'))
+  const m = /"(pg|postgres|@neondatabase\/[^"]+|@supabase\/[^"]+|mysql2?|mongodb|better-sqlite3|sqlite3|prisma|drizzle-orm)"\s*:/.exec(pj)
+  if (m) add('CHECK', 'DB-01', `Database package added: ${m[1]}`, 'package.json', 'This kit has no database check.')
+}
+
+// ----------------------------------------------------------------- 4. code patterns
 {
   const PATS = [
-    ['PAT-01', 'CHECK', 'dangerouslySetInnerHTML (check nothing user-written reaches it)', /dangerouslySetInnerHTML/],
     ['PAT-02', 'HIGH', 'eval() or new Function()', /\beval\s*\(|new\s+Function\s*\(/],
-    ['PAT-03', 'CHECK', 'Shell command run from code (check no user input reaches it)', /\b(exec|execSync|spawn|spawnSync)\s*\(\s*[`'"]?[^)]*\$\{|child_process/],
-    ['PAT-04', 'CHECK', 'SQL built by string (check it is not built from user input)', /\b(query|execute|raw|sql|unsafe)\s*\(\s*`[^`]*\b(SELECT|INSERT\s+INTO|UPDATE|DELETE\s+FROM)\b[^`]*\$\{/i],
-    ['PAT-05', 'CHECK', 'fetch() of a URL that comes from the request (possible SSRF)', /fetch\s*\(\s*(req\.(query|body)|request\.|searchParams\.get)/],
-    ['PAT-06', 'CHECK', 'Redirect to an address taken from the request (open redirect)', /redirect\s*\(\s*(req\.(query|body)\.|searchParams\.get\()/],
-    ['PAT-07', 'CHECK', 'Cookie or session without httpOnly/secure flags nearby', /document\.cookie\s*=/],
-    ['PAT-08', 'CHECK', 'Password or secret logged', /console\.(log|info|debug)\([^)]*(password|secret|api_?key|service_role|token)/i],
+    ['PAT-03', 'CHECK', 'Shell command run from code (check no outside text reaches it)', /['\"](node:)?child_process['\"]/],
+    ['PAT-08', 'CHECK', 'Password or secret logged', /console\.(log|info|debug|warn|error)\([^)]*\$\{[^}]*(password|secret|api_?key|token|salt)/i],
     ['PAT-09', 'CHECK', 'TLS verification turned off', /rejectUnauthorized\s*:\s*false|NODE_TLS_REJECT_UNAUTHORIZED\s*=\s*['"]?0/],
   ]
-  for (const f of files) {
+  for (const f of appFiles) {
     if (!isCode(f)) continue
-    const r = rel(f); if (/\.min\.m?js$/.test(r) || /(^|\/)(public|vendor|dist)\//.test(r) || /(^|\/)(test|tests|__tests__|scripts|tools)\//.test(r) || /(^|\/)repo-security-check\.mjs$/.test(r) || /\.(test|spec)\./.test(r)) continue
-    const s = text(f)
+    const s = code(f)
     for (const [id, sev, title, re] of PATS) {
       const g = new RegExp(re.source, re.flags.includes('i') ? 'gi' : 'g'); let m; let n = 0
-      while ((m = g.exec(s)) && n < 3) { add(sev, id, title, `${r}:${lineOf(s, m.index)}`); n++ }
+      while ((m = g.exec(s)) && n < 3) { add(sev, id, title, `${rel(f)}:${lineOf(s, m.index)}`); n++ }
     }
   }
 }
 
-// ---------------------------------------------------------- 6. CI workflows
+// ---------------------------------------------------------- 5. CI workflows
 {
   const wf = files.filter((f) => /^\.github\/workflows\/.*\.ya?ml$/.test(rel(f)))
   for (const f of wf) {
-    const r = rel(f), s = text(f)
+    const r = rel(f)
+    const s = text(f).replace(/^\s*#.*$/gm, blank)
+    const usesSecrets = /\$\{\{[^}]*secrets\./.test(s)
+    const sensitive = usesSecrets || /:\s*write\b/.test(s)
     if (/pull_request_target/.test(s)) add('HIGH', 'CI-01', 'Workflow uses pull_request_target', r, 'It runs with secrets on code from forks. Unsafe unless it never checks out or runs PR code.')
     const inj = /run:\s*[|>]?[^\n]*\$\{\{\s*github\.(event\.(issue|pull_request|comment|review|head_commit)[^}]*|head_ref)\s*\}\}/g; let m
     while ((m = inj.exec(s))) add('HIGH', 'CI-02', 'Workflow puts untrusted text (title, branch, comment) straight into a shell command', `${r}:${lineOf(s, m.index)}`, 'Move it into an env: variable first.')
     if (!/^\s*permissions:/m.test(s)) add('INFO', 'CI-03', 'Workflow sets no permissions: block (token gets the repo default)', r)
-    const ua = /uses:\s*([^\s@]+)@([^\s#]+)/g
-    while ((m = ua.exec(s))) if (!/^[0-9a-f]{40}$/.test(m[2]) && !/^(actions|github)\//.test(m[1])) add('INFO', 'CI-04', `Third-party action not pinned to a commit: ${m[1]}@${m[2]}`, r)
+    for (const u of s.matchAll(/uses:\s*([^\s@]+)@([^\s#]+)/g)) {
+      if (/^[0-9a-f]{40}$/.test(u[2])) continue
+      add(sensitive ? 'CHECK' : 'INFO', 'CI-04', `Action not pinned to a commit: ${u[1]}@${u[2]}`, `${r}:${lineOf(s, u.index)}`)
+    }
     if (/echo\s+.*\$\{\{\s*secrets\./.test(s)) add('HIGH', 'CI-05', 'Workflow echoes a secret', r)
+    if (!usesSecrets) continue
+    let n = hit(s, /^\s*(pull_request|issue_comment|issues|workflow_run|discussion|discussion_comment)\s*:|^on:.*\b(pull_request|issue_comment|issues|workflow_run)\b/m)
+    if (n) add('HIGH', 'CI-06', 'A workflow that holds secrets can be started by outside activity', `${r}:${n}`)
+    // secrets belong on the one step that needs them (env indented deeper than a job's own keys)
+    const lines = s.split('\n')
+    lines.forEach((line, i) => {
+      const e = /^( {0,4})env:\s*(.*)$/.exec(line); if (!e) return
+      let block = e[2]
+      for (let j = i + 1; j < lines.length && (!lines[j].trim() || lines[j].search(/\S/) > e[1].length); j++) block += '\n' + lines[j]
+      if (/secrets\./.test(block)) add('HIGH', 'CI-07', 'Secrets are given to a whole job or workflow instead of one step', `${r}:${i + 1}`, 'Every step, including third-party actions, can then read them.')
+    })
+    n = hit(s, /\bset\s+-[a-z]*x|\bprintenv\b|\benv\s*\||\bcat\s+[^\n]*(\.tmp|leak-ctx)/)
+    if (n) add('HIGH', 'CI-08', 'Workflow can print secrets or the private context into a public log', `${r}:${n}`)
+    if (/actions\/checkout@/.test(s) && !/persist-credentials:\s*false/.test(s)) add('CHECK', 'CI-09', 'Checkout keeps its credentials for later steps', r, 'Set persist-credentials: false.')
+    n = hit(s, /\bnpm\s+(ci|install|i)\b|\b(pnpm|yarn)\s+(install|add)\b|\bnpx\s/)
+    if (n) add('CHECK', 'CI-10', 'Packages are installed in a workflow that holds secrets', `${r}:${n}`, 'Install code can read the job it runs in.')
   }
-}
 
-// ----------------------------------------------------------- 7. headers
-{
-  const cfgFiles = files.filter((f) => /(^|\/)(next\.config\.[mc]?js|vercel\.json|netlify\.toml|_headers|middleware\.[jt]s|nuxt\.config\.[jt]s|server\.[jt]s|app\.[jt]s|index\.[jt]s)$/.test(rel(f)) || /^src\/middleware\./.test(rel(f)))
-  const all = cfgFiles.map((f) => text(f)).join('\n') + '\n' + (read(path.join(ROOT, 'package.json')))
-  const want = [
-    ['Content-Security-Policy', /content-security-policy/i],
-    ['X-Frame-Options or frame-ancestors', /x-frame-options|frame-ancestors/i],
-    ['X-Content-Type-Options', /x-content-type-options/i],
-    ['Referrer-Policy', /referrer-policy/i],
-    ['Strict-Transport-Security', /strict-transport-security/i],
-  ]
-  const helmet = /\bhelmet\b/.test(all)
-  const isWeb = fs.existsSync(path.join(ROOT, 'package.json')) && /"(next|react|vite|express|nuxt|svelte|@sveltejs\/kit|astro|remix)"/.test(read(path.join(ROOT, 'package.json')))
-  if (isWeb && !helmet) {
-    const missing = want.filter(([, re]) => !re.test(all)).map(([n]) => n)
-    if (missing.length) add('CHECK', 'HDR-01', 'Security headers not set anywhere in the repo config', missing.join(', '),
-      'The host (Vercel, Netlify) may add some. Use --url to look at the live site.')
+  // publishing: only the page goes out, and only after the leak check
+  for (const f of wf) {
+    const r = rel(f), s = text(f).replace(/^\s*#.*$/gm, blank)
+    for (const u of s.matchAll(/uses:\s*actions\/upload(-pages)?-artifact@/g)) {
+      const rest = s.slice(u.index), end = rest.search(/\n\s*- (name|uses|id|run):|\n {2}\S/)
+      const step = end < 0 ? rest : rest.slice(0, end)
+      const p = /^\s*path:\s*(.*)$/m.exec(step)
+      const v = p ? p[1].trim().replace(/^['"]|['"]$/g, '') : ''
+      if (!['site', 'site/', 'site/data.json'].includes(v))
+        add('HIGH', 'PUB-01', 'Workflow uploads something other than the page or its data file', `${r}:${lineOf(s, u.index)}`, 'Artifacts of a public repository can be downloaded by other people. .tmp holds private repo names.')
+    }
+    const build = s.search(/build-data\.mjs|run:\s*npm run build:data/)
+    const out = s.search(/actions\/upload(-pages)?-artifact@|actions\/deploy-pages@/)
+    if (build >= 0 && out >= 0) {
+      const gate = s.slice(build, out)
+      const g = /(leak-check\.mjs|npm run leak-check)[^\n]*/.exec(gate)
+      if (!g || /\|\|/.test(g[0]) || /continue-on-error:\s*true|if:\s*always\(\)/.test(s))
+        add('HIGH', 'PUB-02', 'Data can be published without passing the leak check', r, 'Keep the leak-check step between the build and the upload, and let it fail the run.')
+    }
   }
-}
-async function liveHeaders() {
-  if (!LIVE_URL) return
-  try {
-    const res = await fetch(LIVE_URL, { redirect: 'follow', headers: { 'user-agent': 'repo-security-check' } })
-    const h = res.headers
-    const want = [['content-security-policy', 'Content-Security-Policy'], ['content-security-policy-report-only', null], ['x-frame-options', 'X-Frame-Options'], ['x-content-type-options', 'X-Content-Type-Options'], ['referrer-policy', 'Referrer-Policy'], ['strict-transport-security', 'Strict-Transport-Security']]
-    const has = (n) => h.has(n)
-    const miss = []
-    if (!has('content-security-policy') && !has('content-security-policy-report-only')) miss.push('Content-Security-Policy')
-    else if (!has('content-security-policy')) add('INFO', 'LIVE-01', 'CSP is report-only (not enforced) on the live site', LIVE_URL)
-    for (const [n, label] of want) if (label && n !== 'content-security-policy' && !has(n)) miss.push(label)
-    if (!has('x-frame-options') && /frame-ancestors/.test(h.get('content-security-policy') || '')) miss.splice(miss.indexOf('X-Frame-Options'), 1)
-    if (miss.length) add('CHECK', 'LIVE-01', 'Live site is missing security headers', LIVE_URL, miss.join(', '))
-    else add('INFO', 'LIVE-01', 'Live site sends the usual security headers', LIVE_URL)
-    if (h.get('access-control-allow-origin') === '*') add('INFO', 'LIVE-02', 'Live home page allows any origin (CORS *)', LIVE_URL)
-    if (h.get('x-powered-by')) add('INFO', 'LIVE-03', `Live site reveals its framework (x-powered-by: ${h.get('x-powered-by')})`, LIVE_URL)
-    if (LIVE_URL.startsWith('http://')) add('HIGH', 'LIVE-04', 'URL given is not https', LIVE_URL)
-  } catch (e) { notes.push(`Live header check failed (${e.message}).`) }
+  if (!files.some((f) => rel(f) === 'scripts/lib/leak.mjs')) add('HIGH', 'PUB-02', 'The leak check file is missing', 'scripts/lib/leak.mjs')
 }
 
 // ----------------------------------------------------------- 8. dependencies
@@ -455,8 +341,11 @@ function audit() {
   if (flag('--no-audit')) { notes.push('npm audit skipped (--no-audit).'); return }
   const pj = path.join(ROOT, 'package.json')
   if (!fs.existsSync(pj)) { notes.push('No package.json: dependency check not run (this script only runs npm audit).'); return }
+  let pkg; try { pkg = JSON.parse(read(pj)) } catch { notes.push('package.json could not be read: dependency check not run.'); return }
+  for (const k of ['preinstall', 'install', 'postinstall', 'prepare']) if (pkg.scripts?.[k]) add('CHECK', 'DEP-02', `package.json runs a script on install: ${k}`, 'package.json')
+  if (!Object.keys({ ...pkg.dependencies, ...pkg.devDependencies, ...pkg.optionalDependencies }).length) { add('INFO', 'DEP-00', 'No third-party packages, so there is nothing for npm audit to check', 'package.json'); return }
   if (!['package-lock.json', 'npm-shrinkwrap.json'].some((n) => fs.existsSync(path.join(ROOT, n)))) {
-    notes.push('No package-lock.json: npm audit needs one. (pnpm/yarn projects: run `pnpm audit` or `yarn npm audit` yourself.)'); return
+    add('CHECK', 'DEP-03', 'Packages were added without a package-lock.json', 'package.json', 'Versions are not pinned and npm audit cannot run.'); return
   }
   let out
   try { out = execFileSync('npm', ['audit', '--omit=dev', '--json', '--package-lock-only'], { cwd: ROOT, encoding: 'utf8', maxBuffer: 1 << 27, stdio: ['ignore', 'pipe', 'ignore'] }) }
@@ -469,14 +358,13 @@ function audit() {
     if (!['critical', 'high'].includes(info.severity)) continue
     const fix = info.fixAvailable === true ? 'fix available without breaking changes' : info.fixAvailable ? `fix is a breaking change (${info.fixAvailable.name}@${info.fixAvailable.version})` : 'no fix available'
     add(info.severity === 'critical' ? 'HIGH' : 'CHECK', 'DEP-01', `Dependency with ${info.severity} advisories: ${name}`, `${info.range || ''}`.trim() || name,
-        `${fix}. Many advisories do not apply to how you host (App Router only, self-hosting only). Read them before upgrading blindly.`)
+        `${fix}. Read them before upgrading blindly.`)
   }
   add('INFO', 'DEP-00', `npm audit (production dependencies): ${sumLine}`, 'package-lock.json')
 }
 
 // ------------------------------------------------------------------- run it
 await historyScan()
-await liveHeaders()
 audit()
 
 // ------------------------------------------------------------------- report
@@ -513,19 +401,16 @@ if (infos.length) {
   L.push('## INFO', '')
   const cnt = new Map(); for (const f of infos) cnt.set(f.id + ' ' + f.title.replace(/:.*$/, ''), (cnt.get(f.id + ' ' + f.title.replace(/:.*$/, '')) || 0) + 1)
   for (const [k, c] of cnt) L.push(`- ${k} (${c})`)
-  for (const f of infos.filter((x) => x.id === 'DEP-00' || x.id === 'LIVE-01')) L.push(`- ${f.title}`)
   L.push('')
 }
 if (notes.length) { L.push('## Could not check', '', ...notes.map((x) => `- ${x}`), '') }
 L.push('## What this cannot detect', '',
-  '- It matches text patterns. It will miss secrets in unusual formats and will flag some harmless strings.',
-  '- Whether a route is protected by middleware, a proxy, or a platform rule that lives outside the route file.',
-  '- Whether the database rules are right. Run the database check that matches your database (Supabase or Neon) for that.',
-  '- Settings in other places: Vercel/Netlify environment variables, Supabase Auth settings, Stripe/Resend/Anthropic spend limits, who has access to what.',
-  '- Logic bugs, such as a user reading another user\'s data through a route that does check sign-in.',
-  '- Anything in code that was not in this checkout (other repos, private packages).',
+  '- It matches text patterns. It will miss secrets in unusual formats and can be fooled by code written another way.',
+  '- GitHub settings: who has access, branch rules, what the fetch token can actually do, Pages settings, who can see past runs.',
+  '- What is in the published data.json. The leak check in the Update workflow does that, on the real data.',
+  '- Logic mistakes in how scripts/ decides what is public.',
   '- Whether a leaked key is still valid. If a secret was ever in git, treat it as leaked.',
-  '- Only JavaScript/TypeScript route layouts (Next.js pages/app, api/, Express-style routes, Netlify and Supabase functions) are understood. Other stacks get the secret, workflow and dependency checks only.')
+  '- Databases and server routes: this project has none, so there are no checks for them.')
 const report = L.join('\n') + '\n'
 process.stdout.write(report)
 if (OUT) fs.writeFileSync(OUT, report)

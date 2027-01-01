@@ -1,41 +1,40 @@
-# Security check kit (reusable)
+# Constellation security check
 
-Read-only checks you can drop into any project. Nothing here changes a database or a repo, and neither prints secret values. In policy rules, quoted text is shown as `'***'` apart from a few common words such as `service_role`; numbers are shown as they are.
+One read-only check for this repo. It changes nothing and does not print secret values.
 
-## 1. Database checks: pick the file that matches the database
+What this project is: plain JavaScript (Node 22, no packages). A GitHub Action reads the last 30 days of the owner's repos, private ones included, builds `site/data.json` and publishes the page in `site/` to GitHub Pages. No database, no server, no sign-in, no webhooks. The access worth protecting is the GitHub token and the other repository secrets in `.github/workflows/update.yml`.
 
-| Database | File | Where to run it |
-|---|---|---|
-| Supabase | `supabase-security-check.sql` | Supabase dashboard, SQL Editor |
-| Neon (or any plain Postgres) | `neon-security-check.sql` | Neon console, your project, SQL Editor (pick the branch and database the app really uses) |
+## Run it
 
-Paste the whole file, press Run, read the SUMMARY rows first, then HIGH, then CHECK. Paste the result back in chat. Output is capped at 25 rows per check so it won't get cut off. If you run the Supabase file on a database that isn't Supabase, it stops with one plain message and checks nothing.
+Needs Node 18 or newer and git. Nothing to install. From the repo root:
 
-**Supabase file** looks for: tables with row security off, open write or read policies, role/plan/limit columns users can edit on their own row, secret-looking columns readable through the API, policies that trust user_metadata, SECURITY DEFINER functions and views that skip row security, open storage buckets and policies, and realtime tables. A policy that only lets `service_role` through is not flagged.
+```bash
+node security/repo-security-check.mjs .
+```
 
-**Neon file** looks for the same kinds of problems, but only calls something HIGH when an API-style role (`anonymous`, `authenticated`, which the Neon Data API uses) exists, can use the schema and has privileges on it. With no such roles it reports row-security gaps as INFO, because a database reached only by server code isn't exposed by that alone. It also checks: tables granted to PUBLIC, CREATE on schema public, Neon Auth user data (the `neon_auth` schema) reachable by an API role, login roles that skip row security (the owner role is one), row security that the table owner skips, plain `password` columns, and extensions that reach outside the database. It cannot tell whether the Data API is switched on (a console setting): check that on the Neon Data API page for the branch.
+Exit code 1 means at least one HIGH. Use a full clone so the history scan sees everything. Because this repo is public, do not paste the report anywhere public.
 
-**Tested:** both on a local Postgres 16 (the Neon file on a fresh cluster with none of the Supabase roles or schemas, and on one with `anonymous`, `authenticated`, `neon_superuser` and `neon_auth` added). Not yet run on a real Supabase or Neon project.
+It looks for:
 
-**What only the repo check can cover on Neon.** Most Neon apps reach the database only through server code, so the real gates are the app's own routes, not database policies: routes with no sign-in check, SQL built from user input, which role the app connects as, and a leaked connection string in files or git history. The database check can't see any of that.
+- secrets in files and in git history, and env files that were committed
+- `site/data.json` or the private `.tmp` files in git
+- browser code that builds HTML from text, or mentions a token, a database address or the GitHub API
+- scripts that call another network address or log secrets or private names
+- a server or route appearing, or the local preview server (`scripts/serve.mjs`) writing or listening beyond this computer
+- workflows: secrets given too widely, outside triggers, unpinned actions, uploading more than the page, publishing without the leak check
+- risky code patterns, and packages if any are ever added
 
-## 2. Repo check: `repo-security-check.mjs`
-Needs Node 18+ and git. No installs.
+The only server meant to exist is `scripts/serve.mjs`, and `scripts/lib/fixture.mjs` is treated as test data. If you change either arrangement on purpose, update the script.
 
-    node repo-security-check.mjs /path/to/repo
-    node repo-security-check.mjs . --url https://your-site.com   # also looks at the live site's headers
-    node repo-security-check.mjs . --no-history --no-audit --out report.md
+## Monthly run (optional)
 
-Looks for: secrets in files and in git history (file, line, commit only), env files committed, API routes with no auth that use the service key, AI or email, auth headers that fail open when the secret is unset, no rate limit on sign-in/email/AI routes, AI routes with short or no time limit, service key reachable from browser code, public variables with secret-like names, missing security headers, risky GitHub Actions settings, risky code patterns, and `npm audit` results.
+`repo-security-check.workflow.yml` runs the check monthly or on demand. It does nothing until it is copied to `.github/workflows/`. It reports only and does not fail on findings. While the repo is public the run summary shows only the counts; run the check yourself to see the details. GitHub can pause scheduled runs in a public repo after 60 days without activity, and the Keepalive workflow only re-enables Update.
 
-Exit code 1 means at least one HIGH. Use a full clone (not shallow) so the history scan sees everything.
+## Not covered
 
-`repo-security-check.workflow.yml` is an optional GitHub Action that runs it monthly or on demand and puts the report in the run summary. It goes in `.github/workflows/`.
+- GitHub settings: who has access, branch rules, the permissions on the fetch token, secret values, Pages settings, past run logs and artifacts.
+- What ends up in the published `data.json`. The leak check inside the Update workflow looks at that.
+- Databases and server routes. This project has none. If one is added, this check only says that it appeared.
+- Whether the logic in `scripts/` is right. The checks match text patterns and can miss things.
 
-## Reading the results
-- HIGH: fix soon, or be able to say why it's on purpose.
-- CHECK: needs a human look. Many are fine (a public data route that reads with the service key, for example).
-- If a real secret shows up, treat it as leaked and replace it. Removing the file does not remove it from git history.
-
-## What a clean result does NOT mean
-None of the checks proves a project is safe. They can't see: whether a policy or route rule is the right rule for the app, middleware or platform rules outside the files, environment variables and dashboard settings (Auth, spend limits, who has access), leaked keys that never touched git, bugs in app logic, or other repos. The repo check only understands JavaScript/TypeScript route layouts; other stacks get the secret, workflow and dependency checks only.
+A clean result does not prove the project is safe. If a real secret shows up, replace it: deleting the file does not remove it from git history.

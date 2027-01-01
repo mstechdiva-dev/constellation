@@ -1,5 +1,6 @@
 # Optional: runs the repo security check monthly or on demand.
-# Copy to .github/workflows/repo-security-check.yml and put repo-security-check.mjs in a security/ folder.
+# Not active from here. GitHub only runs it once it is copied to
+# .github/workflows/repo-security-check.yml
 name: Repo security check
 on:
   workflow_dispatch:
@@ -10,27 +11,36 @@ permissions:
 jobs:
   check:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-      - uses: actions/setup-node@v4
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 22
       - name: Run check
+        env:
+          PRIVATE_REPO: ${{ github.event.repository.private }}
         run: |
           set +e
-          # fix: report path is outside the checkout, so an old report.md in the repo can't pass for this run's
+          # the report path is outside the checkout, so an old report.md in the repo can't pass for this run's
           report="$RUNNER_TEMP/security-report.md"
-          node security/repo-security-check.mjs . --out "$report"
+          # nothing goes to the log: logs of a public repo are public
+          node security/repo-security-check.mjs . --out "$report" > /dev/null
           code=$?
           echo "exit=$code"
-          # fix: a crash or missing script also exits 1, so no report means the check did not run
+          # a crash or missing script also exits 1, so no report means the check did not run
           if [ ! -s "$report" ] || [ "$code" -gt 1 ]; then
             echo "::error::Security check did not run (exit $code)"
             exit 1
           fi
-          cat "$report" >> "$GITHUB_STEP_SUMMARY"
-          # Report-only on purpose: findings go to the run summary and never fail the run.
-          # To fail the run on HIGH findings, replace the next line with: exit "$code"
+          if [ "$PRIVATE_REPO" = "true" ]; then
+            cat "$report" >> "$GITHUB_STEP_SUMMARY"
+          else
+            grep -m1 '^HIGH [0-9]' "$report" >> "$GITHUB_STEP_SUMMARY"
+            echo "Details are not shown in a public repo. Run: node security/repo-security-check.mjs ." >> "$GITHUB_STEP_SUMMARY"
+          fi
+          # Report only: findings never fail the run. To fail on HIGH findings, replace the next line with: exit "$code"
           exit 0
